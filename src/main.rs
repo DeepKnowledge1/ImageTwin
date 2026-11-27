@@ -90,6 +90,28 @@ impl GroupFilter {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ScanMode {
+    #[default]
+    Duplicates,
+    WithoutPeople,
+    #[cfg(windows)]
+    Shortcuts,
+}
+
+impl ScanMode {
+    fn is_shortcuts(self) -> bool {
+        #[cfg(windows)]
+        {
+            self == Self::Shortcuts
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+}
+
 struct Confirmation {
     items: Vec<Item>,
     emptied_groups: Vec<String>,
@@ -112,7 +134,7 @@ struct App {
     exclusions: Exclusions,
     report: Option<Report>,
     scan: Option<mpsc::Receiver<Result<Report, String>>>,
-    people_scan: bool,
+    scan_mode: ScanMode,
     control: Arc<ScanControl>,
     group: Option<usize>,
     group_filter: GroupFilter,
@@ -164,8 +186,8 @@ impl App {
         }
     }
 
-    fn start_scan(&mut self, people_scan: bool) {
-        self.people_scan = people_scan;
+    fn start_scan(&mut self, mode: ScanMode) {
+        self.scan_mode = mode;
         let roots = self.roots.clone();
         let visual = self.visual;
         let hash_distance = self.hash_distance;
@@ -185,17 +207,18 @@ impl App {
         let (tx, rx) = mpsc::channel();
         self.scan = Some(rx);
         std::thread::spawn(move || {
-            let report = if people_scan {
-                scan_without_people(&roots, exclusions, &control)
-            } else {
-                Ok(scan_for_review(
+            let report = match mode {
+                ScanMode::WithoutPeople => scan_without_people(&roots, exclusions, &control),
+                #[cfg(windows)]
+                ScanMode::Shortcuts => imagetwin::scan_image_shortcuts(&roots, &control),
+                ScanMode::Duplicates => Ok(scan_for_review(
                     &roots,
                     visual,
                     hash_distance,
                     exclusions,
                     cache_path().as_deref(),
                     &control,
-                ))
+                )),
             };
             let _ = tx.send(report);
         });
@@ -439,12 +462,14 @@ impl App {
                         if !available {
                             caption(ui, "Add a valid folder to start scanning.");
                         }
-                        if start.clicked() { self.start_scan(false); }
+                        if start.clicked() { self.start_scan(ScanMode::Duplicates); }
                         if ui.add_enabled(available, egui::Button::new("Find images without people"))
                             .on_hover_text("Check photos locally and list candidates for review.").clicked()
                         {
-                            self.start_scan(true);
+                            self.start_scan(ScanMode::WithoutPeople);
                         }
+                        #[cfg(windows)]
+                        self.show_shortcut_command(ui, available);
                     });
                 });
             });
@@ -460,8 +485,10 @@ impl App {
                     ui.add_space(26.0);
                     title(
                         ui,
-                        if self.people_scan {
+                        if self.scan_mode == ScanMode::WithoutPeople {
                             "Finding images without people"
+                        } else if self.scan_mode.is_shortcuts() {
+                            "Finding image shortcuts"
                         } else {
                             "Scanning images"
                         },
@@ -539,8 +566,154 @@ impl App {
         });
     }
 
+    #[cfg(windows)]
+    fn show_shortcut_command(&mut self, ui: &mut egui::Ui, available: bool) {
+        if ui
+            .add_enabled(available, egui::Button::new("Find image shortcuts"))
+            .on_hover_text("Check Windows .lnk files, including links to missing images.")
+            .on_disabled_hover_text("Add a valid folder to start scanning.")
+            .clicked()
+        {
+            self.start_scan(ScanMode::Shortcuts);
+        }
+    }
+
+    #[cfg(windows)]
+    fn show_shortcut_results(&mut self, ui: &mut egui::Ui) {
+        let Some(report) = &self.report else { return };
+        ui.label(RichText::new("Image shortcuts").size(21.0).strong());
+        caption(
+            ui,
+            format!(
+                "{} found · {} checked · {} skipped",
+                report.groups.len(),
+                report.discovered,
+                report.skipped
+            ),
+        );
+        if report.errors > 0 {
+            ui.colored_label(
+                DANGER,
+                format!(
+                    "{} shortcuts or folders could not be checked",
+                    report.errors
+                ),
+            );
+        }
+        if report.cancelled {
+            caption(ui, "Scan cancelled. These results are partial.");
+        }
+        ui.separator();
+        let locked = self.locked();
+        egui::ScrollArea::vertical()
+            .id_salt("shortcut-results")
+            .show_rows(ui, 50.0, report.groups.len(), |ui, rows| {
+                for index in rows {
+                    let item = &report.groups[index].items[0];
+                    let target = &report.shortcuts[&item.path];
+                    let name = item.path.file_name().unwrap_or_default().to_string_lossy();
+                    ui.push_id(&item.path, |ui| {
+                        ui.horizontal(|ui| {
+                            let mut checked = self.checked.contains(&item.path);
+                            let enabled = !locked && item.snapshot.is_some();
+                            let checkbox =
+                                ui.add_enabled(enabled, egui::Checkbox::without_text(&mut checked));
+                            checkbox.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::WidgetType::Checkbox,
+                                    enabled,
+                                    checked,
+                                    format!("Select {name} for removal"),
+                                )
+                            });
+                            if checkbox
+                                .on_hover_text("Select shortcut for removal")
+                                .on_disabled_hover_text(
+                                    "This shortcut must be verified before recycling.",
+                                )
+                                .changed()
+                            {
+                                if checked {
+                                    self.checked.insert(item.path.clone());
+                                } else {
+                                    self.checked.remove(&item.path);
+                                }
+                            }
+                            ui.vertical(|ui| {
+                                if ui
+                                    .add(
+                                        egui::Button::new(name)
+                                            .truncate()
+                                            .selected(self.group == Some(index)),
+                                    )
+                                    .on_hover_text(display_path(&item.path))
+                                    .clicked()
+                                {
+                                    self.group = Some(index);
+                                }
+                                caption(ui, target.status.label());
+                            });
+                        });
+                    });
+                }
+            });
+    }
+
+    #[cfg(windows)]
+    fn show_shortcut_details(&self, ui: &mut egui::Ui) {
+        let Some(report) = &self.report else { return };
+        let Some(group) = self.group.and_then(|index| report.groups.get(index)) else {
+            title(
+                ui,
+                if report.groups.is_empty() {
+                    if report.cancelled {
+                        "Scan cancelled"
+                    } else if report.errors > 0 {
+                        "No verified image shortcuts found"
+                    } else {
+                        "No image shortcuts found"
+                    }
+                } else {
+                    "Select a shortcut to review"
+                },
+            );
+            caption(
+                ui,
+                "ImageTwin lists Windows .lnk files that point to supported image types.",
+            );
+            return;
+        };
+        let item = &group.items[0];
+        let target = &report.shortcuts[&item.path];
+        title(ui, "Image shortcut");
+        ui.label(RichText::new(target.status.label()).strong());
+        panel(SURFACE, 12).show(ui, |ui| {
+            for (label, path, copy) in [
+                ("Shortcut file", &item.path, "Copy shortcut path"),
+                ("Image target", &target.path, "Copy target path"),
+            ] {
+                ui.label(RichText::new(label).strong());
+                let path = display_path(path);
+                ui.add(egui::Label::new(&path).truncate())
+                    .on_hover_text(&path);
+                if ui.button(copy).clicked() {
+                    ui.ctx().copy_text(path);
+                }
+            }
+        });
+        caption(
+            ui,
+            "Recycling a selected shortcut leaves its target image in place.",
+        );
+    }
+
     fn show_groups(&mut self, ui: &mut egui::Ui) {
-        if self.people_scan {
+        #[cfg(windows)]
+        if self.scan_mode.is_shortcuts() {
+            self.show_shortcut_results(ui);
+            return;
+        }
+        if self.scan_mode == ScanMode::WithoutPeople {
             self.show_people_results(ui);
             return;
         }
@@ -764,15 +937,17 @@ impl App {
                             .on_disabled_hover_text("Add a valid folder to start scanning.")
                             .clicked()
                         {
-                            self.start_scan(false);
+                            self.start_scan(ScanMode::Duplicates);
                         }
                         if ui
                             .add_enabled(valid, egui::Button::new("Find images without people"))
                             .on_hover_text("Check photos locally and list candidates for review.")
                             .clicked()
                         {
-                            self.start_scan(true);
+                            self.start_scan(ScanMode::WithoutPeople);
                         }
+                        #[cfg(windows)]
+                        self.show_shortcut_command(ui, valid);
                     });
                     caption(
                         ui,
@@ -787,7 +962,12 @@ impl App {
     }
 
     fn show_review(&mut self, ui: &mut egui::Ui) {
-        if self.people_scan {
+        #[cfg(windows)]
+        if self.scan_mode.is_shortcuts() {
+            self.show_shortcut_details(ui);
+            return;
+        }
+        if self.scan_mode == ScanMode::WithoutPeople {
             self.show_people_preview(ui);
             return;
         }
@@ -1002,7 +1182,14 @@ impl App {
                 if self.recycle.is_some() {
                     caption(ui, "Moving selected copies…");
                 } else if count == 0 {
-                    caption(ui, "Select copies in a group to recycle them.");
+                    caption(
+                        ui,
+                        if self.scan_mode.is_shortcuts() {
+                            "Select shortcuts to recycle them."
+                        } else {
+                            "Select copies in a group to recycle them."
+                        },
+                    );
                 } else {
                     ui.label(RichText::new(format!("{count} selected")).strong());
                 }
@@ -1040,7 +1227,12 @@ impl App {
         let modal = egui::Modal::new(egui::Id::new("confirm-removal")).show(ctx, |ui| {
             ui.set_width(560.0_f32.min(ctx.screen_rect().width() - 40.0));
             let count = confirmation.items.len();
-            let noun = if count == 1 { "file" } else { "files" };
+            let noun = match (self.scan_mode.is_shortcuts(), count) {
+                (true, 1) => "shortcut",
+                (true, _) => "shortcuts",
+                (false, 1) => "file",
+                (false, _) => "files",
+            };
             title(ui, &format!("Move {count} {noun} to the Recycle Bin?"));
             caption(
                 ui,
@@ -1264,7 +1456,7 @@ impl eframe::App for App {
 
         self.show_commands(ctx, frame);
 
-        if !self.people_scan
+        if self.scan_mode != ScanMode::WithoutPeople
             && self
                 .report
                 .as_ref()

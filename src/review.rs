@@ -1,4 +1,4 @@
-use crate::{cache::Cache, Item, Report};
+use crate::{cache::Cache, Item, Report, IMAGE_SHORTCUT};
 use std::{
     collections::HashSet,
     fs::{self, File, OpenOptions},
@@ -205,7 +205,14 @@ impl Report {
                         .map_or(0, |(index, _)| index)
                 });
         }
-        self.groups.retain(|group| group.items.len() > 1);
+        self.groups.retain(|group| {
+            if group.kind == IMAGE_SHORTCUT {
+                !group.items.is_empty()
+            } else {
+                group.items.len() > 1
+            }
+        });
+        self.shortcuts.retain(|path, _| !moved.contains(path));
     }
 }
 
@@ -292,6 +299,54 @@ mod tests {
             &ScanControl::default(),
         );
         assert_eq!(warm.cache_hits, 2);
+    }
+
+    #[test]
+    fn removing_one_shortcut_keeps_other_shortcuts_in_results() {
+        use crate::{Group, ShortcutTarget, TargetStatus};
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("photo.png");
+        fs::write(&target, b"image target").unwrap();
+        let mut report = Report::default();
+        for name in ["first.lnk", "second.lnk"] {
+            let path = dir.path().join(name);
+            let content = b"shortcut fixture";
+            fs::write(&path, content).unwrap();
+            let bytes = content.len() as u64;
+            report.shortcuts.insert(
+                path.clone(),
+                ShortcutTarget {
+                    path: target.clone(),
+                    status: TargetStatus::Present,
+                },
+            );
+            report.groups.push(Group {
+                kind: IMAGE_SHORTCUT,
+                recommended: 0,
+                items: vec![Item {
+                    snapshot: Some(Snapshot::capture(&path, bytes, &|| true).unwrap()),
+                    path,
+                    bytes,
+                    dimensions: None,
+                    modified: None,
+                }],
+            });
+        }
+        let selected = report.groups[0].items[0].path.clone();
+        let (items, emptied_groups) = report.plan_removal(&HashSet::from([selected.clone()]));
+        assert_eq!(items.len(), 1);
+        assert!(emptied_groups.is_empty());
+        let removed = recycle_with(&items, None, |path| {
+            assert_eq!(path, selected);
+            fs::remove_file(path).map_err(|error| error.to_string())
+        });
+        report.remove_moved(&removed.moved);
+        assert!(!selected.exists());
+        assert_eq!(report.groups.len(), 1);
+        assert_eq!(report.shortcuts.len(), 1);
+        assert!(report.groups[0].items[0].path.ends_with("second.lnk"));
+        assert_eq!(fs::read(target).unwrap(), b"image target");
     }
 
     #[test]
