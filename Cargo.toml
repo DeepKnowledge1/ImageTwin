@@ -17,6 +17,7 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 eframe = { version = "0.31", default-features = false, features = ["accesskit", "default_fonts", "wgpu"] }
 wgpu = { version = "24", default-features = false, features = ["dx12"] }
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }
+windows = { version = "0.58", features = ["Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Environment", "Win32_UI_Shell"] }
 
 [target.'cfg(not(windows))'.dependencies]
 eframe = "0.31"

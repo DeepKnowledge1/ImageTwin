@@ -22,6 +22,10 @@ The Windows workflow runs formatting checks and tests, compiles the desktop exec
 - Add folders with the folder picker or by dropping them into the window. **Exclude icons and thumbnails** is off by default. It skips ICO files, known thumbnail caches, and files whose width and height are both below the saved threshold (128 px by default).
 - Compare exact or visual matches, then select the copies to recycle. The confirmation lists every selected path and identifies groups where the selection includes every copy. ImageTwin checks file identity and contents before recycling, updates the results and cache after successful moves, and reports failures by path. Recover items with **Restore** in the Windows Recycle Bin.
 
+### Find Windows image shortcuts
+
+Add folders and choose **Find image shortcuts**. This separate scan checks Windows `.lnk` files pointing to supported image formats, including links whose targets are missing. Results show the shortcut path, target path, and target status. Select any shortcuts you want to recycle and review the confirmation. ImageTwin moves the selected shortcut files to the Recycle Bin and leaves their target images in place. The duplicate scan's visual matching and icon or thumbnail exclusions do not apply to this mode.
+
 ONNX embeddings are optional in the design and are currently omitted. GIFs and other multi-frame formats are compared using the decoded image, without frame-by-frame verification. Tests for Windows shell behavior and performance on representative real-world photo libraries are required before promoting a build to v1.0.
 
 ## Reproduce the scan benchmarks
