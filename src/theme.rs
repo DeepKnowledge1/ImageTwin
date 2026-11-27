@@ -1,12 +1,15 @@
 use eframe::egui::{self, Color32, RichText, Stroke};
 
-pub const INK: Color32 = Color32::from_rgb(22, 36, 56);
-pub const MUTED: Color32 = Color32::from_rgb(82, 98, 119);
+pub const INK: Color32 = Color32::from_rgb(20, 35, 41);
+pub const HEADER: Color32 = Color32::from_rgb(16, 42, 46);
+pub const HEADER_MUTED: Color32 = Color32::from_rgb(175, 204, 201);
+pub const STRIPE: Color32 = Color32::from_rgb(248, 251, 250);
+pub const MUTED: Color32 = Color32::from_rgb(79, 100, 107);
 pub const SURFACE: Color32 = Color32::WHITE;
-pub const CANVAS: Color32 = Color32::from_rgb(242, 245, 249);
-pub const LINE: Color32 = Color32::from_rgb(216, 225, 235);
-pub const ACCENT: Color32 = Color32::from_rgb(30, 78, 177);
-pub const TINT: Color32 = Color32::from_rgb(232, 240, 254);
+pub const CANVAS: Color32 = Color32::from_rgb(239, 245, 244);
+pub const LINE: Color32 = Color32::from_rgb(208, 222, 221);
+pub const ACCENT: Color32 = Color32::from_rgb(7, 105, 92);
+pub const TINT: Color32 = Color32::from_rgb(221, 243, 237);
 pub const DANGER: Color32 = Color32::from_rgb(164, 39, 50);
 pub const DANGER_TINT: Color32 = Color32::from_rgb(255, 239, 239);
 
