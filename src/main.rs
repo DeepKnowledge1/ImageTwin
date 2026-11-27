@@ -4,7 +4,8 @@ mod theme;
 
 use eframe::egui::{self, Color32, RichText};
 use imagetwin::{
-    open_image, recycle_items, scan_for_review, Exclusions, Item, Removal, Report, ScanControl,
+    open_image, recycle_items, scan_for_review, scan_without_people, Exclusions, Item, Removal,
+    Report, ScanControl,
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -103,7 +104,8 @@ struct App {
     cancelling: bool,
     exclusions: Exclusions,
     report: Option<Report>,
-    scan: Option<mpsc::Receiver<Report>>,
+    scan: Option<mpsc::Receiver<Result<Report, String>>>,
+    people_scan: bool,
     control: Arc<ScanControl>,
     group: Option<usize>,
     group_filter: GroupFilter,
@@ -155,7 +157,8 @@ impl App {
         }
     }
 
-    fn start_scan(&mut self) {
+    fn start_scan(&mut self, people_scan: bool) {
+        self.people_scan = people_scan;
         let roots = self.roots.clone();
         let visual = self.visual;
         let hash_distance = self.hash_distance;
@@ -175,27 +178,36 @@ impl App {
         let (tx, rx) = mpsc::channel();
         self.scan = Some(rx);
         std::thread::spawn(move || {
-            let _ = tx.send(scan_for_review(
-                &roots,
-                visual,
-                hash_distance,
-                exclusions,
-                cache_path().as_deref(),
-                &control,
-            ));
+            let report = if people_scan {
+                scan_without_people(&roots, exclusions, &control)
+            } else {
+                Ok(scan_for_review(
+                    &roots,
+                    visual,
+                    hash_distance,
+                    exclusions,
+                    cache_path().as_deref(),
+                    &control,
+                ))
+            };
+            let _ = tx.send(report);
         });
     }
 
     fn poll_workers(&mut self, ctx: &egui::Context) {
         if let Some(scan) = &self.scan {
             match scan.try_recv() {
-                Ok(report) => {
+                Ok(Ok(report)) => {
                     if let Some(first) = report.groups.first() {
                         self.group = Some(0);
                         self.comparison = (first.recommended + 1) % first.items.len();
                     }
                     self.report = Some(report);
                     self.scan = None;
+                }
+                Ok(Err(error)) => {
+                    self.scan = None;
+                    self.status = error;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.scan = None;
@@ -420,7 +432,12 @@ impl App {
                         if !available {
                             caption(ui, "Add a valid folder to start scanning.");
                         }
-                        if start.clicked() { self.start_scan(); }
+                        if start.clicked() { self.start_scan(false); }
+                        if ui.add_enabled(available, egui::Button::new("Find images without people"))
+                            .on_hover_text("Check photos locally and list candidates for review.").clicked()
+                        {
+                            self.start_scan(true);
+                        }
                     });
                 });
             });
@@ -434,7 +451,14 @@ impl App {
                 ui.vertical(|ui| {
                     ui.set_max_width(720.0);
                     ui.add_space(26.0);
-                    title(ui, "Scanning images");
+                    title(
+                        ui,
+                        if self.people_scan {
+                            "Finding images without people"
+                        } else {
+                            "Scanning images"
+                        },
+                    );
                     caption(
                         ui,
                         format!(
@@ -509,6 +533,10 @@ impl App {
     }
 
     fn show_groups(&mut self, ui: &mut egui::Ui) {
+        if self.people_scan {
+            self.show_people_results(ui);
+            return;
+        }
         let Some(report) = &self.report else { return };
         ui.label(RichText::new("Duplicate groups").size(21.0).strong());
         caption(
@@ -609,6 +637,98 @@ impl App {
         });
     }
 
+    fn show_people_results(&mut self, ui: &mut egui::Ui) {
+        let Some(report) = &self.report else { return };
+        ui.label(RichText::new("No person detected").size(21.0).strong());
+        caption(
+            ui,
+            format!(
+                "{} candidates · {} checked · {} skipped",
+                report.groups.len(),
+                report.discovered,
+                report.skipped
+            ),
+        );
+        if report.errors > 0 {
+            ui.label(
+                RichText::new(format!(
+                    "{} images or folders could not be checked",
+                    report.errors
+                ))
+                .color(DANGER),
+            );
+        }
+        if report.cancelled {
+            caption(ui, "Scan cancelled. These results are partial.");
+        }
+        ui.separator();
+        egui::ScrollArea::vertical()
+            .id_salt("people-results")
+            .show_rows(ui, 49.0, report.groups.len(), |ui, rows| {
+                for index in rows {
+                    let item = &report.groups[index].items[0];
+                    ui.push_id(index, |ui| {
+                        ui.horizontal(|ui| {
+                            draw_thumbnail(
+                                ui,
+                                item,
+                                &self.thumbnails,
+                                &mut self.requests,
+                                egui::vec2(45.0, 45.0),
+                            );
+                            let name = item.path.file_name().unwrap_or_default().to_string_lossy();
+                            if ui
+                                .add(
+                                    egui::Button::new(name)
+                                        .truncate()
+                                        .selected(self.group == Some(index)),
+                                )
+                                .on_hover_text(display_path(&item.path))
+                                .clicked()
+                            {
+                                self.group = Some(index);
+                            }
+                        });
+                    });
+                }
+            });
+    }
+
+    fn show_people_preview(&mut self, ui: &mut egui::Ui) {
+        let Some(report) = &self.report else { return };
+        let Some(index) = self.group else {
+            title(
+                ui,
+                if report.cancelled {
+                    "Scan cancelled"
+                } else {
+                    "No candidate images found"
+                },
+            );
+            caption(ui, "Try another folder. Unsupported and unreadable images are excluded from the results.");
+            return;
+        };
+        let item = &report.groups[index].items[0];
+        title(ui, "No person detected");
+        caption(
+            ui,
+            "The detector can miss small, distant or partly hidden people. Review each candidate.",
+        );
+        panel(SURFACE, 12).show(ui, |ui| {
+            let viewport = egui::vec2(
+                ui.available_width(),
+                (ui.clip_rect().height() - 175.0).clamp(160.0, 480.0),
+            );
+            draw_thumbnail(ui, item, &self.thumbnails, &mut self.requests, viewport);
+            let path = display_path(&item.path);
+            ui.add(egui::Label::new(&path).truncate())
+                .on_hover_text(&path);
+            if ui.button("Copy full path").clicked() {
+                ui.ctx().copy_text(path);
+            }
+        });
+    }
+
     fn show_commands(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         if self.report.is_none() {
             return;
@@ -637,7 +757,14 @@ impl App {
                             .on_disabled_hover_text("Add a valid folder to start scanning.")
                             .clicked()
                         {
-                            self.start_scan();
+                            self.start_scan(false);
+                        }
+                        if ui
+                            .add_enabled(valid, egui::Button::new("Find images without people"))
+                            .on_hover_text("Check photos locally and list candidates for review.")
+                            .clicked()
+                        {
+                            self.start_scan(true);
                         }
                     });
                     caption(
@@ -653,6 +780,10 @@ impl App {
     }
 
     fn show_review(&mut self, ui: &mut egui::Ui) {
+        if self.people_scan {
+            self.show_people_preview(ui);
+            return;
+        }
         if self.recycle.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -1133,10 +1264,11 @@ impl eframe::App for App {
 
         self.show_commands(ctx, frame);
 
-        if self
-            .report
-            .as_ref()
-            .is_some_and(|report| !report.groups.is_empty())
+        if !self.people_scan
+            && self
+                .report
+                .as_ref()
+                .is_some_and(|report| !report.groups.is_empty())
         {
             egui::TopBottomPanel::bottom("cleanup")
                 .frame(

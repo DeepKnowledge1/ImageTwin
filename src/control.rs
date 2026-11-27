@@ -28,6 +28,7 @@ impl ScanControl {
             1 => "Finding exact duplicates",
             2 => "Comparing visual signatures",
             3 => "Preparing comparison",
+            4 => "Checking images for people",
             _ => "Discovering images",
         }
     }

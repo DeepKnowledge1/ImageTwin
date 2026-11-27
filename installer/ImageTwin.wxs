@@ -13,10 +13,14 @@
                       Directory="ProgramMenuFolder" WorkingDirectory="INSTALLFOLDER" />
           </File>
         </Component>
+        <Component Id="YoloxLicense" Guid="*">
+          <File Source="$(var.DetectorLicense)" KeyPath="yes" />
+        </Component>
       </Directory>
     </StandardDirectory>
     <Feature Id="Main" Title="ImageTwin" Level="1">
       <ComponentRef Id="ImageTwinExecutable" />
+      <ComponentRef Id="YoloxLicense" />
     </Feature>
   </Package>
 </Wix>
