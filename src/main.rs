@@ -8,7 +8,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{atomic::Ordering, mpsc, Arc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const ACCENT: Color32 = Color32::from_rgb(34, 84, 186);
@@ -72,10 +72,17 @@ fn primary(label: &str) -> egui::Button<'_> {
         .min_size(egui::vec2(124.0, 36.0))
 }
 
+struct Confirmation {
+    items: Vec<Item>,
+    emptied_groups: Vec<String>,
+}
+
 #[derive(Default)]
 struct App {
     roots: Vec<PathBuf>,
     visual: bool,
+    hash_distance: u32,
+    started: Option<Instant>,
     exclusions: Exclusions,
     report: Option<Report>,
     scan: Option<mpsc::Receiver<Report>>,
@@ -83,7 +90,7 @@ struct App {
     group: Option<usize>,
     comparison: usize,
     checked: HashSet<PathBuf>,
-    confirming: Option<Vec<Item>>,
+    confirming: Option<Confirmation>,
     recycle: Option<mpsc::Receiver<Removal>>,
     removal: Option<Removal>,
     status: String,
@@ -120,6 +127,8 @@ impl App {
     fn start_scan(&mut self) {
         let roots = self.roots.clone();
         let visual = self.visual;
+        let hash_distance = self.hash_distance;
+        self.started = Some(Instant::now());
         let exclusions = self.exclusions;
         self.control = Arc::new(ScanControl::default());
         let control = self.control.clone();
@@ -137,7 +146,7 @@ impl App {
             let _ = tx.send(scan_for_review(
                 &roots,
                 visual,
-                4,
+                hash_distance,
                 exclusions,
                 cache_path().as_deref(),
                 &control,
@@ -164,37 +173,34 @@ impl App {
         if let Some(recycle) = &self.recycle {
             match recycle.try_recv() {
                 Ok(result) => {
-                    let old_path = self
-                        .group
-                        .and_then(|id| self.report.as_ref()?.groups.get(id))
-                        .and_then(|group| {
-                            group
+                    if let Some(report) = &mut self.report {
+                        let previous = self.group.and_then(|index| {
+                            let group = report.groups.get(index)?;
+                            let path = group
                                 .items
                                 .iter()
-                                .find(|item| !result.moved.contains(&item.path))
-                        })
-                        .map(|item| item.path.clone());
-                    if let Some(report) = &mut self.report {
+                                .find(|item| !result.moved.contains(&item.path))?
+                                .path
+                                .clone();
+                            Some((group.kind, path))
+                        });
                         report.remove_moved(&result.moved);
-                        self.group = old_path.and_then(|path| {
-                            report
-                                .groups
-                                .iter()
-                                .position(|group| group.items.iter().any(|item| item.path == path))
+                        self.group = previous.and_then(|(kind, path)| {
+                            report.groups.iter().position(|group| {
+                                group.kind == kind
+                                    && group.items.iter().any(|item| item.path == path)
+                            })
                         });
                         self.comparison = self.group.map_or(0, |id| {
                             (report.groups[id].recommended + 1) % report.groups[id].items.len()
                         });
+                        let visible_files: HashSet<_> = report
+                            .groups
+                            .iter()
+                            .flat_map(|group| group.items.iter().map(|item| &item.path))
+                            .collect();
+                        self.checked.retain(|path| visible_files.contains(path));
                     }
-                    self.checked.retain(|path| {
-                        !result.moved.contains(path)
-                            && self.report.as_ref().is_some_and(|report| {
-                                report
-                                    .groups
-                                    .iter()
-                                    .any(|group| group.items.iter().any(|item| &item.path == path))
-                            })
-                    });
                     self.recycle = None;
                     self.removal = Some(result);
                 }
@@ -279,6 +285,9 @@ impl App {
 
     fn show_scan_options(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(&mut self.visual, "Include visually similar images");
+        if self.visual {
+            ui.add(egui::Slider::new(&mut self.hash_distance, 0..=8).text("Hash distance"));
+        }
         let mut changed = ui
             .checkbox(&mut self.exclusions.enabled, "Exclude icons and thumbnails")
             .changed();
@@ -294,10 +303,10 @@ impl App {
                     .changed();
             });
         });
-        ui.label(RichText::new(format!(
+        ui.label(format!(
             "Skips .ico files, known thumbnail caches, and images with both sides under {} px. Small original photos can also be skipped.",
             self.exclusions.threshold
-        )).weak());
+        ));
         if changed {
             self.status = save_settings(self.exclusions)
                 .err()
@@ -308,6 +317,9 @@ impl App {
     }
 
     fn show_folders(&mut self, ui: &mut egui::Ui) {
+        if self.roots.is_empty() {
+            return;
+        }
         ui.label(RichText::new("Folders").strong());
         let mut remove = None;
         for (index, root) in self.roots.iter().enumerate() {
@@ -381,7 +393,6 @@ impl App {
                             self.start_scan();
                         }
                     });
-                    self.show_progress(ui);
                 });
             });
         });
@@ -406,7 +417,16 @@ impl App {
         let total = self.control.total.load(Ordering::Relaxed);
         let done = self.control.completed.load(Ordering::Relaxed);
         if total > 0 && self.control.phase() != "Preparing comparison" {
-            ui.add(egui::ProgressBar::new(done as f32 / total as f32));
+            let eta = self
+                .started
+                .filter(|_| done > 0 && !self.control.paused())
+                .map_or_else(String::new, |started| {
+                    let seconds = started.elapsed().as_secs_f64()
+                        * total.saturating_sub(done) as f64
+                        / done as f64;
+                    format!("{seconds:.0}s estimated")
+                });
+            ui.add(egui::ProgressBar::new(done as f32 / total as f32).text(eta));
         }
         ui.horizontal(|ui| {
             if ui
@@ -429,8 +449,13 @@ impl App {
         let Some(report) = &self.report else { return };
         ui.label(RichText::new("Duplicate groups").size(19.0).strong());
         ui.label(format!(
-            "{} groups · {} scanned · {} skipped",
+            "{} {} · {} scanned · {} skipped",
             report.groups.len(),
+            if report.groups.len() == 1 {
+                "group"
+            } else {
+                "groups"
+            },
             report.discovered,
             report.skipped
         ));
@@ -540,18 +565,26 @@ impl App {
                     ui.push_id(id, |ui| {
                         ui.horizontal(|ui| {
                             let mut selected = self.checked.contains(&item.path);
-                            if ui
-                                .add_enabled(!disabled, egui::Checkbox::without_text(&mut selected))
-                                .on_hover_text("Select for removal")
-                                .changed()
-                            {
+                            let name = item.path.file_name().unwrap_or_default().to_string_lossy();
+                            let checkbox = ui.add_enabled(
+                                !disabled,
+                                egui::Checkbox::without_text(&mut selected),
+                            );
+                            checkbox.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::WidgetType::Checkbox,
+                                    !disabled,
+                                    selected,
+                                    format!("Select {name} for removal"),
+                                )
+                            });
+                            if checkbox.on_hover_text("Select for removal").changed() {
                                 if selected {
                                     self.checked.insert(item.path.clone());
                                 } else {
                                     self.checked.remove(&item.path);
                                 }
                             }
-                            let name = item.path.file_name().unwrap_or_default().to_string_lossy();
                             let name = if id == group.recommended {
                                 format!("{name} · Recommended keep")
                             } else {
@@ -622,7 +655,27 @@ impl App {
                 .filter(|item| self.checked.contains(&item.path) && seen.insert(item.path.clone()))
                 .cloned()
                 .collect();
-            self.confirming = Some(items);
+            let emptied_groups = report
+                .groups
+                .iter()
+                .filter(|group| {
+                    group
+                        .items
+                        .iter()
+                        .all(|item| self.checked.contains(&item.path))
+                })
+                .map(|group| {
+                    format!(
+                        "Every copy selected in {} group · {}",
+                        group.kind.to_lowercase(),
+                        display_path(&group.items[group.recommended].path)
+                    )
+                })
+                .collect();
+            self.confirming = Some(Confirmation {
+                items,
+                emptied_groups,
+            });
         }
         if !self.checked.is_empty() {
             ui.label(format!("{} selected", self.checked.len()));
@@ -630,35 +683,46 @@ impl App {
     }
 
     fn confirm_removal(&mut self, ctx: &egui::Context) {
-        let Some(items) = &self.confirming else {
+        let Some(confirmation) = &self.confirming else {
             return;
         };
-        let selected = &self.checked;
         let mut proceed = false;
         let mut cancel = false;
         let modal = egui::Modal::new(egui::Id::new("confirm-removal")).show(ctx, |ui| {
-            ui.set_max_width(560.0);
-            ui.heading(format!("Move {} file(s) to the Recycle Bin?", items.len()));
-            let groups = self.report.iter().flat_map(|report| &report.groups);
+            ui.set_width(560.0_f32.min(ctx.screen_rect().width() - 40.0));
+            let count = confirmation.items.len();
+            let noun = if count == 1 { "file" } else { "files" };
+            ui.heading(format!("Move {count} {noun} to the Recycle Bin?"));
+            let warning_count = confirmation.emptied_groups.len();
+            if warning_count > 0 {
+                ui.label(
+                    RichText::new(format!(
+                        "Every remaining copy is selected in {warning_count} group(s)."
+                    ))
+                    .strong(),
+                );
+            }
             egui::ScrollArea::vertical()
                 .id_salt("confirmation-files")
                 .max_height(260.0)
-                .show(ui, |ui| {
-                    for group in groups.filter(|group| {
-                        group.items.iter().all(|item| selected.contains(&item.path))
-                    }) {
-                        ui.label(
-                            RichText::new(format!(
-                                "Every copy selected in {} group · {}",
-                                group.kind.to_lowercase(),
-                                display_path(&group.items[group.recommended].path)
-                            ))
-                            .strong(),
-                        );
-                    }
-                    ui.separator();
-                    for item in items {
-                        ui.label(display_path(&item.path));
+                .show_rows(ui, 23.0, warning_count + count, |ui, rows| {
+                    for row in rows {
+                        let (label, strong) =
+                            if let Some(warning) = confirmation.emptied_groups.get(row) {
+                                (warning.clone(), true)
+                            } else {
+                                (
+                                    display_path(&confirmation.items[row - warning_count].path),
+                                    false,
+                                )
+                            };
+                        let text = if strong {
+                            RichText::new(&label).strong()
+                        } else {
+                            RichText::new(&label)
+                        };
+                        ui.add(egui::Label::new(text).truncate())
+                            .on_hover_text(label);
                     }
                 });
             ui.horizontal(|ui| {
@@ -667,7 +731,7 @@ impl App {
             });
         });
         if proceed {
-            let items = self.confirming.take().unwrap();
+            let items = self.confirming.take().unwrap().items;
             self.removal = None;
             let (tx, rx) = mpsc::channel();
             self.recycle = Some(rx);
@@ -721,30 +785,31 @@ fn draw_thumbnail(
     requests: &mut Vec<PathBuf>,
     size: egui::Vec2,
 ) {
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ui.painter()
+        .rect_filled(rect, 5.0, ui.visuals().faint_bg_color);
     match thumbnails.get(&item.path) {
         Some(Some(texture)) => {
-            ui.add(
-                egui::Image::new(texture)
-                    .fit_to_exact_size(size)
-                    .maintain_aspect_ratio(true),
+            let image_size = texture.size_vec2();
+            let scale = (rect.width() / image_size.x).min(rect.height() / image_size.y);
+            ui.painter().image(
+                texture.id(),
+                egui::Rect::from_center_size(rect.center(), image_size * scale),
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
             );
         }
-        loaded => {
-            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-            ui.painter()
-                .rect_filled(rect, 5.0, ui.visuals().faint_bg_color);
-            if loaded.is_none() {
-                requests.push(item.path.clone());
-            } else if size.x > 100.0 {
-                ui.painter().text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    "Preview unavailable",
-                    egui::FontId::proportional(14.0),
-                    ui.visuals().weak_text_color(),
-                );
-            }
+        None => requests.push(item.path.clone()),
+        Some(None) if size.x > 100.0 => {
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Preview unavailable",
+                egui::FontId::proportional(14.0),
+                ui.visuals().weak_text_color(),
+            );
         }
+        Some(None) => {}
     }
 }
 
@@ -771,7 +836,7 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("ImageTwin").size(20.0).strong());
                 ui.separator();
-                ui.label("Add folders → Scan → Compare → Remove selected copies");
+                ui.label("Add folders  /  Scan  /  Compare  /  Remove selected copies");
             });
             ui.add_space(6.0);
         });
@@ -808,7 +873,10 @@ impl eframe::App for App {
         }
         egui::CentralPanel::default().show(ctx, |ui| {
             self.show_status(ui);
-            if self.report.is_none() {
+            if self.scan.is_some() {
+                ui.heading("Scanning images");
+                self.show_progress(ui);
+            } else if self.report.is_none() {
                 self.show_startup(ui, dropping);
             } else {
                 egui::ScrollArea::vertical()
@@ -868,14 +936,17 @@ fn main() -> eframe::Result<()> {
             let mut style = (*cc.egui_ctx.style()).clone();
             style.spacing.item_spacing = egui::vec2(8.0, 8.0);
             style.spacing.button_padding = egui::vec2(9.0, 5.0);
-            style.visuals.selection.stroke.color = ACCENT;
-            style.visuals.widgets.active.fg_stroke.color = Color32::from_rgb(46, 123, 245);
+            style.visuals.selection.bg_fill = ACCENT;
+            style.visuals.selection.stroke.color = Color32::WHITE;
+            style.visuals.widgets.active.bg_stroke =
+                egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(46, 123, 245));
             cc.egui_ctx.set_style(style);
             let mark = cc
                 .egui_ctx
                 .load_texture("ImageTwin", icon_image(), Default::default());
             Ok(Box::new(App {
                 exclusions: read_settings(),
+                hash_distance: 4,
                 mark: Some(mark),
                 ..Default::default()
             }))

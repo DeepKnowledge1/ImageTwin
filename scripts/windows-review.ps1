@@ -1,4 +1,7 @@
-param([Diagnostics.Process] $App)
+param([int] $AppProcessId)
+
+$ErrorActionPreference = 'Stop'
+$App = Get-Process -Id $AppProcessId
 
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing
 Add-Type @'
@@ -13,11 +16,13 @@ public static class ImageTwinSmoke {
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, IntPtr extra);
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
 }
 '@
 
 [ImageTwinSmoke]::SetProcessDPIAware() | Out-Null
 $window = $App.MainWindowHandle
+Write-Host "Window DPI: $([ImageTwinSmoke]::GetDpiForWindow($window))"
 $screenWidth = [ImageTwinSmoke]::GetSystemMetrics(0)
 $screenHeight = [ImageTwinSmoke]::GetSystemMetrics(1)
 $width = [Math]::Min(1150, $screenWidth - 24)

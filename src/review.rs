@@ -48,7 +48,8 @@ fn inspect(path: &Path, deny_writes: bool) -> io::Result<File> {
     if deny_writes {
         use std::os::windows::fs::OpenOptionsExt;
         // Permit the shell to rename the file and deny new writable handles.
-        options.share_mode(1 | 4);
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
+        options.share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE);
     }
     #[cfg(not(windows))]
     let _ = deny_writes;

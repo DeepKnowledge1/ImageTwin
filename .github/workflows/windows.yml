@@ -92,9 +92,13 @@ jobs:
                 throw 'ImageTwin did not open its desktop window'
               }
               try {
-                & ./scripts/windows-review.ps1 -App $process
+                powershell.exe -NoProfile -File ./scripts/windows-review.ps1 -AppProcessId $process.Id
+                if ($LASTEXITCODE -ne 0) {
+                  throw "Interactive review script exited $LASTEXITCODE"
+                }
               } catch {
                 Write-Warning "Interactive review capture could not finish: $_"
+                $global:LASTEXITCODE = 0
               }
             } finally {
               if (!$process.HasExited) {
