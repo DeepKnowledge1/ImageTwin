@@ -1,0 +1,22 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="ImageTwin" Manufacturer="Deep Knowledge Space"
+           Version="$(var.ProductVersion)" Language="1033" Scope="perMachine"
+           UpgradeCode="1FB72A31-5307-4DC5-A9E5-1289F5DDF5B1">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of ImageTwin is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="ImageTwin">
+        <Component Id="ImageTwinExecutable" Guid="*">
+          <File Id="ImageTwinExe" Source="$(var.Executable)" KeyPath="yes">
+            <Shortcut Id="StartMenuImageTwin" Name="ImageTwin" Advertise="yes"
+                      Directory="ProgramMenuFolder" WorkingDirectory="INSTALLFOLDER" />
+          </File>
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="Main" Title="ImageTwin" Level="1">
+      <ComponentRef Id="ImageTwinExecutable" />
+    </Feature>
+  </Package>
+</Wix>

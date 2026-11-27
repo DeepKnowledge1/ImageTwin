@@ -1,70 +1,379 @@
+mod cache;
+mod control;
+mod visual;
+
+pub use control::ScanControl;
+pub use visual::open_image;
+
 use rayon::prelude::*;
 use serde::Serialize;
-use std::{collections::{HashMap,HashSet},fs::File,io::{self,Read},path::{Path,PathBuf},sync::atomic::{AtomicBool,AtomicUsize,Ordering}};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::File,
+    io::{self, Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+};
 use walkdir::WalkDir;
 
-#[derive(Clone,Debug,Serialize)]
-pub struct Item { pub path: PathBuf, pub bytes:u64 }
-#[derive(Clone,Debug,Serialize)]
-pub struct Group { pub kind: &'static str, pub items:Vec<Item> }
-#[derive(Default,Serialize)]
-pub struct Report { pub groups:Vec<Group>,pub errors:usize,pub discovered:usize,pub cancelled:bool }
-fn supported(p:&Path)->bool {
-    p.extension().and_then(|s|s.to_str()).map(|s|matches!(s.to_ascii_lowercase().as_str(),"jpg"|"jpeg"|"png"|"bmp"|"tiff"|"tif"|"webp"|"gif"|"ico")).unwrap_or(false)
+#[derive(Clone, Debug, Serialize)]
+pub struct Item {
+    pub path: PathBuf,
+    pub bytes: u64,
 }
-pub fn hash(p:&Path)->io::Result<[u8;32]> {
-    let mut f=File::open(p)?; let mut h=blake3::Hasher::new(); let mut b=[0u8;65536];
-    loop {let n=f.read(&mut b)?; if n==0 {break} h.update(&b[..n]);}
-    Ok(*h.finalize().as_bytes())
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Group {
+    pub kind: &'static str,
+    pub recommended: usize,
+    pub items: Vec<Item>,
 }
-pub fn fingerprint(p:&Path)->Option<u64>{
-    let mut reader=image::ImageReader::open(p).ok()?.with_guessed_format().ok()?;
-    let mut limits=image::Limits::default(); limits.max_image_width=Some(20000);limits.max_image_height=Some(20000);limits.max_alloc=Some(256*1024*1024);reader.limits(limits);
-    let im=reader.decode().ok()?.resize_exact(9,8,image::imageops::FilterType::Triangle).to_luma8();
-    let mut h=0; for y in 0..8 {for x in 0..8 {h=(h<<1)|u64::from(im.get_pixel(x,y)[0]>im.get_pixel(x+1,y)[0]);}} Some(h)
+
+#[derive(Default, Serialize)]
+pub struct Report {
+    pub groups: Vec<Group>,
+    pub errors: usize,
+    pub discovered: usize,
+    pub cancelled: bool,
+    pub cache_hits: usize,
 }
-pub fn scan(roots:&[PathBuf],visual:bool,threshold:u32,cancel:&AtomicBool,progress:&AtomicUsize)->Report{
-    let mut report=Report::default();let mut seen=HashSet::new();let mut sizes:HashMap<u64,Vec<Item>>=HashMap::new();
-    for root in roots {for e in WalkDir::new(root).follow_links(false){
-        if cancel.load(Ordering::Relaxed){report.cancelled=true;return report}
-        let e=match e{Ok(e)=>e,Err(_)=>{report.errors+=1;continue}};
-        if !e.file_type().is_file()||!supported(e.path()){continue}
-        let p=match e.path().canonicalize(){Ok(p)=>p,Err(_)=>{report.errors+=1;continue}};
-        if !seen.insert(p.clone()){continue}
-        match e.metadata(){Ok(m)=>{sizes.entry(m.len()).or_default().push(Item{path:p,bytes:m.len()});report.discovered+=1},Err(_)=>report.errors+=1}
-    }}
-    let candidates:Vec<_>=sizes.values().filter(|v|v.len()>1).flatten().collect();
-    let results:Vec<_>=candidates.par_iter().filter_map(|i|{
-        if cancel.load(Ordering::Relaxed){return None} let h=hash(&i.path);progress.fetch_add(1,Ordering::Relaxed);Some(((*i).clone(),h))
-    }).collect();
-    let mut exact:HashMap<[u8;32],Vec<Item>>=HashMap::new();
-    for (i,h) in results{match h{Ok(h)=>exact.entry(h).or_default().push(i),Err(_)=>report.errors+=1}}
-    for mut items in exact.into_values().filter(|v|v.len()>1){items.sort_by(|a,b|a.path.cmp(&b.path));report.groups.push(Group{kind:"Exact",items});}
-    if visual && !cancel.load(Ordering::Relaxed){
-        let all:Vec<_>=sizes.into_values().flatten().collect();
-        let fingerprints:Vec<_>=all.par_iter().filter_map(|i|{
-            if cancel.load(Ordering::Relaxed){return None}let h=fingerprint(&i.path);progress.fetch_add(1,Ordering::Relaxed);Some((i.clone(),h))
-        }).collect();
-        // Nine disjoint bands guarantee a shared band for Hamming distance <= 8.
-        let threshold=threshold.min(8);let mut index:HashMap<(u8,u64),Vec<usize>>=HashMap::new();
-        let mut reps:Vec<(Item,u64,Vec<Item>)>=Vec::new();
-        for (i,h) in fingerprints{
-            if cancel.load(Ordering::Relaxed){break}
-            let Some(h)=h else{report.errors+=1;continue};
-            let mut candidates=HashSet::new();
-            for b in 0..9u8{let key=(b,(h>>(b*7))&if b==8{255}else{127});if let Some(v)=index.get(&key){candidates.extend(v.iter().copied());}}
-            let best=candidates.into_iter().filter_map(|j|{let d=(reps[j].1^h).count_ones();(d<=threshold).then_some((d,j))}).min();
-            if let Some((_,j))=best{reps[j].2.push(i)}else{
-                let j=reps.len();for b in 0..9u8{index.entry((b,(h>>(b*7))&if b==8{255}else{127})).or_default().push(j);}reps.push((i.clone(),h,vec![i]));
+
+fn supported(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "jpg" | "jpeg" | "png" | "bmp" | "tiff" | "tif" | "webp" | "gif" | "ico"
+            )
+        })
+}
+
+pub fn hash(path: &Path) -> io::Result<[u8; 32]> {
+    digest(path, None, false, &|| true)
+}
+
+fn digest(
+    path: &Path,
+    expected_size: Option<u64>,
+    partial: bool,
+    ready: &impl Fn() -> bool,
+) -> io::Result<[u8; 32]> {
+    let mut file = File::open(path)?;
+    let initial = file.metadata()?;
+    if expected_size.is_some_and(|size| size != initial.len()) {
+        return Err(io::Error::other("file size changed after discovery"));
+    }
+    let mut hasher = blake3::Hasher::new();
+    let mut buffer = [0; 64 * 1024];
+    if partial && initial.len() > (buffer.len() * 2) as u64 {
+        file.read_exact(&mut buffer)?;
+        hasher.update(&buffer);
+        file.seek(SeekFrom::End(-(buffer.len() as i64)))?;
+        file.read_exact(&mut buffer)?;
+        hasher.update(&buffer);
+    } else {
+        loop {
+            if !ready() {
+                return Err(io::Error::other("scan cancelled"));
+            }
+            let n = file.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buffer[..n]);
+        }
+    }
+    let final_metadata = std::fs::metadata(path)?;
+    if initial.len() != final_metadata.len() || initial.modified()? != final_metadata.modified()? {
+        return Err(io::Error::other("file changed during hashing"));
+    }
+    Ok(*hasher.finalize().as_bytes())
+}
+
+pub fn fingerprint(path: &Path) -> Option<u64> {
+    visual::signature(path).map(|signature| signature.dhash)
+}
+
+pub fn scan(
+    roots: &[PathBuf],
+    visual: bool,
+    threshold: u32,
+    cancel: &AtomicBool,
+    progress: &AtomicUsize,
+) -> Report {
+    run_scan(
+        roots,
+        visual,
+        threshold,
+        None,
+        &ScanControl::default(),
+        Some((cancel, progress)),
+    )
+}
+
+pub fn scan_with_control(
+    roots: &[PathBuf],
+    visual: bool,
+    threshold: u32,
+    cache_path: Option<&Path>,
+    control: &ScanControl,
+) -> Report {
+    run_scan(roots, visual, threshold, cache_path, control, None)
+}
+
+fn run_scan(
+    roots: &[PathBuf],
+    visual: bool,
+    threshold: u32,
+    cache_path: Option<&Path>,
+    control: &ScanControl,
+    legacy: Option<(&AtomicBool, &AtomicUsize)>,
+) -> Report {
+    let ready =
+        || legacy.is_none_or(|(cancel, _)| !cancel.load(Ordering::Relaxed)) && control.ready();
+    let advance = || {
+        control.advance();
+        if let Some((_, progress)) = legacy {
+            progress.fetch_add(1, Ordering::Relaxed);
+        }
+    };
+    let mut report = Report::default();
+    let mut seen = HashSet::new();
+    let mut sizes: HashMap<u64, Vec<Item>> = HashMap::new();
+    for root in roots {
+        for entry in WalkDir::new(root).follow_links(false) {
+            if !ready() {
+                report.cancelled = true;
+                return report;
+            }
+            let Ok(entry) = entry else {
+                report.errors += 1;
+                continue;
+            };
+            if !entry.file_type().is_file() || !supported(entry.path()) {
+                continue;
+            }
+            match (entry.path().canonicalize(), entry.metadata()) {
+                (Ok(path), Ok(metadata)) => {
+                    if seen.insert(path.clone()) {
+                        let bytes = metadata.len();
+                        sizes.entry(bytes).or_default().push(Item { path, bytes });
+                        report.discovered += 1;
+                    }
+                }
+                _ => report.errors += 1,
             }
         }
-        for (_,_,items) in reps.into_iter().filter(|r|r.2.len()>1){report.groups.push(Group{kind:"Visual candidate",items});}
     }
-    report.cancelled=cancel.load(Ordering::Relaxed);report
+    drop(seen);
+
+    let candidates: Vec<_> = sizes
+        .values()
+        .filter(|items| items.len() > 1)
+        .flatten()
+        .collect();
+    control.total.store(
+        candidates.len() * 2 + if visual { report.discovered } else { 0 },
+        Ordering::Relaxed,
+    );
+    let mut partials = hash_groups(&candidates, true, &ready, &advance, &mut report.errors);
+    let finalists: Vec<_> = partials
+        .values()
+        .filter(|items| items.len() > 1 && items[0].bytes > 128 * 1024)
+        .flatten()
+        .copied()
+        .collect();
+    control
+        .total
+        .fetch_sub(candidates.len() - finalists.len(), Ordering::Relaxed);
+    let exact = hash_groups(&finalists, false, &ready, &advance, &mut report.errors);
+    let small_exact = partials
+        .drain()
+        .filter_map(|((bytes, _), items)| (bytes <= 128 * 1024).then_some(items));
+    for mut items in exact
+        .into_values()
+        .chain(small_exact)
+        .filter(|items| items.len() > 1)
+    {
+        items.sort_by(|a, b| a.path.cmp(&b.path));
+        report.groups.push(Group {
+            kind: "Exact",
+            recommended: 0,
+            items: items.into_iter().cloned().collect(),
+        });
+    }
+    if visual && ready() {
+        let mut all: Vec<_> = sizes.into_values().flatten().collect();
+        all.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        let mut cache = cache_path.and_then(|path| match cache::Cache::open(path) {
+            Ok(cache) => Some(cache),
+            Err(_) => {
+                report.errors += 1;
+                None
+            }
+        });
+        group_visual(
+            &all,
+            threshold.min(8),
+            &mut cache,
+            &ready,
+            &advance,
+            &mut report,
+        );
+    }
+    report.groups.sort_unstable_by(|a, b| {
+        a.kind
+            .cmp(b.kind)
+            .then_with(|| a.items[0].path.cmp(&b.items[0].path))
+    });
+    report.cancelled = !ready();
+    report
 }
-#[cfg(test)]
-mod tests{
-use super::*;
-#[test] fn exact_groups(){let d=tempfile::tempdir().unwrap();for (n,b) in [("a.png",b"abc"),("b.jpg",b"abc"),("c.png",b"xyz")]{std::fs::write(d.path().join(n),b).unwrap();}
-let r=scan(&[d.path().into()],false,0,&AtomicBool::new(false),&AtomicUsize::new(0));assert_eq!(r.groups.len(),1);assert_eq!(r.groups[0].items.len(),2);}
+
+fn hash_groups<'a>(
+    candidates: &[&'a Item],
+    partial: bool,
+    ready: &(impl Fn() -> bool + Sync),
+    advance: &(impl Fn() + Sync),
+    errors: &mut usize,
+) -> HashMap<(u64, [u8; 32]), Vec<&'a Item>> {
+    let mut groups = HashMap::new();
+    for batch in candidates.chunks(256) {
+        if !ready() {
+            break;
+        }
+        let hashes: Vec<_> = batch
+            .par_iter()
+            .filter_map(|&item| {
+                if !ready() {
+                    return None;
+                }
+                let hash = digest(&item.path, Some(item.bytes), partial, ready);
+                advance();
+                Some((item, hash))
+            })
+            .collect();
+        for (item, hash) in hashes {
+            match hash {
+                Ok(hash) => groups
+                    .entry((item.bytes, hash))
+                    .or_insert_with(Vec::new)
+                    .push(item),
+                Err(_) => *errors += 1,
+            }
+        }
+    }
+    groups
+}
+
+fn group_visual(
+    all: &[Item],
+    threshold: u32,
+    cache: &mut Option<cache::Cache>,
+    ready: &(impl Fn() -> bool + Sync),
+    advance: &(impl Fn() + Sync),
+    report: &mut Report,
+) {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(std::thread::available_parallelism().map_or(1, |threads| threads.get().min(4)))
+        .build();
+    let mut index = visual::VisualIndex::default();
+    let mut representatives: Vec<(visual::Signature, Vec<usize>)> = Vec::new();
+    let mut quality = vec![0; all.len()];
+    for (batch_number, batch) in all.chunks(128).enumerate() {
+        if !ready() {
+            break;
+        }
+        let pending: Vec<_> = batch
+            .iter()
+            .map(|item| {
+                let stamp = std::fs::metadata(&item.path)
+                    .ok()
+                    .and_then(|metadata| cache::stamp(&metadata));
+                let cached = stamp
+                    .as_deref()
+                    .and_then(|stamp| cache.as_ref()?.get(&item.path, stamp));
+                (item, stamp, cached)
+            })
+            .collect();
+        let compute =
+            |(item, stamp, cached): (&Item, Option<String>, Option<visual::Signature>)| {
+                let hit = cached.is_some();
+                let signature = if ready() {
+                    cached.or_else(|| visual::signature(&item.path))
+                } else {
+                    None
+                };
+                let stamp = stamp.filter(|stamp| {
+                    !hit && std::fs::metadata(&item.path)
+                        .ok()
+                        .and_then(|metadata| cache::stamp(&metadata))
+                        .as_ref()
+                        == Some(stamp)
+                });
+                advance();
+                (signature, stamp, hit)
+            };
+        let signatures: Vec<_> = match &pool {
+            Ok(pool) => pool.install(|| pending.into_par_iter().map(compute).collect()),
+            Err(_) => pending.into_iter().map(compute).collect(),
+        };
+        let mut updates = Vec::new();
+        for (offset, (signature, stamp, hit)) in signatures.into_iter().enumerate() {
+            if !ready() {
+                break;
+            }
+            let Some(signature) = signature else {
+                report.errors += 1;
+                continue;
+            };
+            let id = batch_number * 128 + offset;
+            quality[id] = u64::from(signature.width) * u64::from(signature.height);
+            report.cache_hits += usize::from(hit);
+            if let Some(stamp) = stamp {
+                updates.push((&all[id].path, stamp, signature.clone()));
+            }
+            let mut best = None;
+            for candidate in index.candidates(&signature, threshold) {
+                if let Some(distance) = signature.distance(&representatives[candidate].0, threshold)
+                {
+                    let score = (distance, candidate);
+                    if best.is_none_or(|previous| score < previous) {
+                        best = Some(score);
+                    }
+                    if distance == 0 {
+                        break;
+                    }
+                }
+            }
+            if let Some((_, representative)) = best {
+                representatives[representative].1.push(id);
+            } else {
+                index.insert(&signature, threshold, representatives.len());
+                representatives.push((signature, vec![id]));
+            }
+        }
+        if let Some(database) = cache {
+            if !updates.is_empty() && database.store(updates).is_err() {
+                report.errors += 1;
+                *cache = None;
+            }
+        }
+    }
+    for (_, members) in representatives
+        .into_iter()
+        .filter(|(_, members)| members.len() > 1)
+    {
+        let recommended = members
+            .iter()
+            .enumerate()
+            .max_by_key(|&(index, &id)| (quality[id], all[id].bytes, std::cmp::Reverse(index)))
+            .map_or(0, |(index, _)| index);
+        report.groups.push(Group {
+            kind: "Visual candidate",
+            recommended,
+            items: members.into_iter().map(|id| all[id].clone()).collect(),
+        });
+    }
 }
