@@ -130,8 +130,17 @@ if ($fixtureItem.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]:
     Click-Control $fixtureItem
 }
 Start-Sleep -Milliseconds 300
-$selectFolder = Find-Control $dialog { param($element) $element.Current.Name -in @('Select Folder', 'Choose Folder') }
-$selectFolder.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+$selectFolder = Find-Control $dialog {
+    param($element)
+    $element.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and
+        $element.Current.Name -in @('Select Folder', 'Choose Folder') -and $element.Current.IsEnabled
+}
+$invoke = $null
+if ($selectFolder.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref] $invoke)) {
+    $invoke.Invoke()
+} else {
+    Click-Control $selectFolder
+}
 Find-Control $root { param($element) $element.Current.Name -like '*ImageTwin-review-fixture*' } | Out-Null
 Write-Host 'The selected folder is visible in ImageTwin.'
 Click-Control (Find-AppButton 'Start scan')
