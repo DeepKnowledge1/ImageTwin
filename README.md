@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/banner.png" width="100%" alt="ImageTwin banner"/>
+</p>
+
 # ImageTwin
 
 ImageTwin scans local folders for byte-identical images and visually similar copies. It runs offline and keeps visual candidates available for review.
