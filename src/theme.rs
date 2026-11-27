@@ -52,7 +52,7 @@ pub fn install(ctx: &egui::Context) {
         widget.expansion = 0.0;
     }
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-    visuals.widgets.active.bg_stroke = Stroke::new(2.0_f32, ACCENT);
+    visuals.widgets.active.bg_stroke = Stroke::new(2.0_f32, INK);
     ctx.set_style(style);
 }
 

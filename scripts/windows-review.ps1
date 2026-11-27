@@ -95,10 +95,14 @@ function Find-AppControl([string] $Name, [bool] $Enabled = $true) {
     }
 }
 function Find-AppButton([string] $Name, [bool] $Enabled = $true) {
-    Find-Control $root {
-        param($element)
-        $element.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and
-            $element.Current.Name -eq $Name -and $element.Current.IsEnabled -eq $Enabled
+    try {
+        Find-Control $root {
+            param($element)
+            $element.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and
+                $element.Current.Name -eq $Name -and $element.Current.IsEnabled -eq $Enabled
+        }
+    } catch {
+        throw "ImageTwin button '$Name' did not reach enabled=$Enabled. $_"
     }
 }
 function Open-FolderPicker {
@@ -118,9 +122,18 @@ Write-Host 'First-launch picker and dialog cancellation verified.'
 
 $dialog = Open-FolderPicker
 $fixtureItem = Find-Control $dialog { param($element) $element.Current.Name -eq 'ImageTwin-review-fixture' }
-Click-Control $fixtureItem
+$selectionPattern = $null
+if ($fixtureItem.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref] $selectionPattern)) {
+    $selectionPattern.Select()
+    if (!$selectionPattern.Current.IsSelected) { throw 'The fixture folder was not selected.' }
+} else {
+    Click-Control $fixtureItem
+}
+Start-Sleep -Milliseconds 300
 $selectFolder = Find-Control $dialog { param($element) $element.Current.Name -in @('Select Folder', 'Choose Folder') }
-Click-Control $selectFolder
+$selectFolder.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+Find-Control $root { param($element) $element.Current.Name -like '*ImageTwin-review-fixture*' } | Out-Null
+Write-Host 'The selected folder is visible in ImageTwin.'
 Click-Control (Find-AppButton 'Start scan')
 
 $group = Find-Control $root {

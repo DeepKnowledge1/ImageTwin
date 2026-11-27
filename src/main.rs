@@ -74,6 +74,7 @@ fn size_label(bytes: u64) -> String {
 struct Confirmation {
     items: Vec<Item>,
     emptied_groups: Vec<String>,
+    focus_cancel: bool,
 }
 
 #[derive(Default)]
@@ -819,12 +820,13 @@ impl App {
             self.confirming = Some(Confirmation {
                 items,
                 emptied_groups,
+                focus_cancel: true,
             });
         }
     }
 
     fn confirm_removal(&mut self, ctx: &egui::Context) {
-        let Some(confirmation) = &self.confirming else {
+        let Some(confirmation) = &mut self.confirming else {
             return;
         };
         let mut proceed = false;
@@ -843,7 +845,12 @@ impl App {
                 panel(DANGER_TINT, 10).show(ui, |ui| {
                     ui.label(
                         RichText::new(format!(
-                            "All remaining copies selected in {warning_count} group(s)"
+                            "All remaining copies selected in {warning_count} {}",
+                            if warning_count == 1 {
+                                "group"
+                            } else {
+                                "groups"
+                            }
                         ))
                         .color(DANGER)
                         .strong(),
@@ -874,7 +881,12 @@ impl App {
                     }
                 });
             ui.horizontal(|ui| {
-                cancel = ui.button("Cancel").clicked();
+                let cancel_button = ui.button("Cancel");
+                if confirmation.focus_cancel {
+                    cancel_button.request_focus();
+                    confirmation.focus_cancel = false;
+                }
+                cancel = cancel_button.clicked();
                 proceed = ui.add(destructive("Move to Recycle Bin")).clicked();
             });
         });
