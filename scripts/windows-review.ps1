@@ -64,11 +64,24 @@ function Find-Control($Root, [scriptblock] $Match) {
 }
 
 function Click-Control($Node) {
+    if ($Node.Current.IsOffscreen) { throw "Control is offscreen: $($Node.Current.Name)" }
     $rect = $Node.Current.BoundingRectangle
     if ($rect.IsEmpty) { throw 'Control has no visible bounds' }
     [ImageTwinSmoke]::SetCursorPos([int]($rect.X + $rect.Width / 2), [int]($rect.Y + $rect.Height / 2)) | Out-Null
     [ImageTwinSmoke]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
     [ImageTwinSmoke]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+}
+
+function Activate-AppControl($Node) {
+    $invoke = $null
+    $toggle = $null
+    if ($Node.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref] $toggle)) {
+        $toggle.Toggle()
+    } elseif ($Node.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref] $invoke)) {
+        $invoke.Invoke()
+    } else {
+        Click-Control $Node
+    }
 }
 
 $destination = Join-Path (Get-Location) 'dist'
@@ -182,23 +195,40 @@ if ((Get-Clipboard -Raw) -notlike "*ImageTwin-review-fixture*") {
 [ImageTwinSmoke]::SetWindowPos($window, [IntPtr]::Zero, 8, 8, $width, $height, 0x0040) | Out-Null
 Write-Host 'Native folder selection, scan, comparison, resizing and path copy verified.'
 
-Click-Control (Find-AppButton 'Select all in group')
-Click-Control (Find-AppButton 'Move to Recycle Bin')
-Find-Control $root { param($element) $element.Current.Name -like 'All remaining copies selected*' } | Out-Null
-Find-AppButton 'Confirm recycling' $false | Out-Null
-Save-Window (Join-Path $destination 'ImageTwin-confirmation.png')
-Click-Control (Find-AppControl 'Allow recycling every copy in these groups')
-Find-AppButton 'Confirm recycling' | Out-Null
-Click-Control (Find-AppButton 'Cancel')
-Click-Control (Find-AppButton 'Move to Recycle Bin')
-Find-AppButton 'Confirm recycling' $false | Out-Null
-Click-Control (Find-AppButton 'Cancel')
-Click-Control (Find-AppButton 'Clear group selection')
-Click-Control (Find-AppControl 'Select photo-copy.png for removal')
-Click-Control (Find-AppButton 'Move to Recycle Bin')
-Find-AppControl 'Move 1 file to the Recycle Bin?' | Out-Null
-Click-Control (Find-AppButton 'Confirm recycling')
-Find-AppControl 'No duplicates found' | Out-Null
+try {
+    Activate-AppControl (Find-AppButton 'Select all in group')
+    Find-AppControl '2 selected' | Out-Null
+    Activate-AppControl (Find-AppButton 'Move to Recycle Bin')
+    Find-AppControl 'Move 2 files to the Recycle Bin?' | Out-Null
+    Find-AppControl 'All remaining copies selected in 1 group' | Out-Null
+    Find-AppButton 'Confirm recycling' $false | Out-Null
+    Save-Window (Join-Path $destination 'ImageTwin-confirmation.png')
+    Activate-AppControl (Find-AppControl 'Allow recycling every copy in these groups')
+    Find-AppButton 'Confirm recycling' | Out-Null
+    Activate-AppControl (Find-AppButton 'Cancel')
+    Activate-AppControl (Find-AppButton 'Move to Recycle Bin')
+    Find-AppButton 'Confirm recycling' $false | Out-Null
+    Activate-AppControl (Find-AppButton 'Cancel')
+    Activate-AppControl (Find-AppButton 'Clear group selection')
+    Find-AppButton 'Move to Recycle Bin' $false | Out-Null
+    Activate-AppControl (Find-AppControl 'Select photo-copy.png for removal')
+    Find-AppControl '1 selected' | Out-Null
+    Activate-AppControl (Find-AppButton 'Move to Recycle Bin')
+    Find-AppControl 'Move 1 file to the Recycle Bin?' | Out-Null
+    Activate-AppControl (Find-AppButton 'Confirm recycling')
+    Find-AppControl 'No duplicates found' | Out-Null
+} catch {
+    Write-Host 'ImageTwin controls at the time of failure:'
+    foreach ($node in $root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)) {
+        try {
+            $state = $node.Current
+            if ($state.Name) {
+                Write-Host "$($state.ControlType.ProgrammaticName): $($state.Name) [enabled=$($state.IsEnabled), offscreen=$($state.IsOffscreen)]"
+            }
+        } catch [Windows.Automation.ElementNotAvailableException] {}
+    }
+    throw
+}
 if ((Test-Path (Join-Path $fixture 'photo-copy.png')) -or !(Test-Path (Join-Path $fixture 'photo.png'))) {
     throw 'Review did not recycle only the selected disposable copy.'
 }
