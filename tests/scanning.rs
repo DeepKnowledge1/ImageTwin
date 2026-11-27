@@ -103,3 +103,29 @@ fn many_equal_size_files_do_not_form_false_exact_groups() {
     assert_eq!(report.errors, 0);
     assert!(report.groups.is_empty());
 }
+
+#[test]
+fn resuming_a_paused_scan_finishes_with_results() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("example.png"), b"content").unwrap();
+    let control = ScanControl::default();
+    control.toggle_pause();
+    std::thread::scope(|scope| {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let root = dir.path().to_owned();
+        let control = &control;
+        scope.spawn(move || {
+            let report = scan_with_control(&[root], false, 4, None, control);
+            sender.send(report).unwrap();
+        });
+        assert!(receiver
+            .recv_timeout(std::time::Duration::from_millis(30))
+            .is_err());
+        control.toggle_pause();
+        let report = receiver
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap();
+        assert!(!report.cancelled);
+        assert_eq!(report.discovered, 1);
+    });
+}

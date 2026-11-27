@@ -106,10 +106,39 @@ impl Signature {
 #[derive(Default)]
 pub(crate) struct VisualIndex {
     buckets: HashMap<(usize, u64), Vec<usize>>,
+    ids: HashMap<u64, usize>,
+    hashes: Vec<(u64, Vec<usize>)>,
+    visited: Vec<usize>,
+    query: usize,
+}
+
+const fn interleave_table() -> [[u64; 256]; 8] {
+    // Scatter adjacent DCT coefficients while preserving Hamming distance.
+    let mut table = [[0; 256]; 8];
+    let mut byte = 0;
+    while byte < 8 {
+        let mut value = 1;
+        while value < 256 {
+            let bit = usize::trailing_zeros(value) as usize;
+            let position = (byte * 8 + bit) * 17 % 64;
+            table[byte][value] = table[byte][value & (value - 1)] | (1 << position);
+            value += 1;
+        }
+        byte += 1;
+    }
+    table
 }
 
 impl VisualIndex {
     fn bands(hash: u64, threshold: u32) -> impl Iterator<Item = (usize, u64, usize)> {
+        static INTERLEAVE: [[u64; 256]; 8] = interleave_table();
+        let hash = hash
+            .to_le_bytes()
+            .iter()
+            .enumerate()
+            .fold(0, |value, (i, &byte)| {
+                value | INTERLEAVE[i][usize::from(byte)]
+            });
         let count = (threshold as usize / 2 + 1).max(2);
         (0..count).map(move |band| {
             let start = band * 64 / count;
@@ -120,26 +149,47 @@ impl VisualIndex {
         })
     }
 
-    pub(crate) fn insert(&mut self, signature: &Signature, threshold: u32, index: usize) {
-        for (band, value, _) in Self::bands(signature.phash, threshold) {
-            self.buckets.entry((band, value)).or_default().push(index);
+    pub(crate) fn insert(&mut self, signature: &Signature, threshold: u32, representative: usize) {
+        let hash = signature.phash;
+        if let Some(&id) = self.ids.get(&hash) {
+            self.hashes[id].1.push(representative);
+            return;
+        }
+        let id = self.hashes.len();
+        self.ids.insert(hash, id);
+        self.hashes.push((hash, vec![representative]));
+        self.visited.push(0);
+        for (band, value, _) in Self::bands(hash, threshold) {
+            self.buckets.entry((band, value)).or_default().push(id);
         }
     }
 
     pub(crate) fn candidates(
-        &self,
+        &mut self,
         signature: &Signature,
         threshold: u32,
     ) -> impl Iterator<Item = usize> + '_ {
-        // With more than threshold / 2 bands, some band has at most one mismatch.
-        // At thresholds below two, at least one of the two bands is identical.
-        Self::bands(signature.phash, threshold)
+        self.query += 1;
+        let (visited, buckets, hashes) = (&mut self.visited, &self.buckets, &self.hashes);
+        let query = self.query;
+        let hash = signature.phash;
+        // Some band has at most one mismatch. Below distance two, at least one band is identical.
+        Self::bands(hash, threshold)
             .flat_map(move |(band, value, width)| {
                 let flips = if threshold < 2 { 0 } else { width };
                 std::iter::once((band, value))
                     .chain((0..flips).map(move |bit| (band, value ^ (1 << bit))))
             })
-            .filter_map(|key| self.buckets.get(&key))
+            .filter_map(move |key| buckets.get(&key))
+            .flatten()
+            .filter_map(move |&id| {
+                if visited[id] == query {
+                    return None;
+                }
+                visited[id] = query;
+                let (other, representatives) = &hashes[id];
+                ((*other ^ hash).count_ones() <= threshold).then_some(representatives)
+            })
             .flatten()
             .copied()
     }
@@ -162,6 +212,27 @@ mod tests {
         index.insert(&signature(0), 1, 0);
         for bit in 0..64 {
             assert!(index.candidates(&signature(1 << bit), 1).any(|id| id == 0));
+        }
+    }
+    #[test]
+    fn multi_probe_index_emits_each_eligible_representative_once() {
+        let signature = |hash| Signature {
+            phash: hash,
+            dhash: 0,
+            width: 1,
+            height: 1,
+            rgb: [0; 192],
+        };
+        let mut index = VisualIndex::default();
+        index.insert(&signature(0), 4, 0);
+        index.insert(&signature(0), 4, 1);
+        index.insert(&signature(u64::MAX), 4, 2);
+        for rotation in 0..64 {
+            let changed = 0x0000_1000_0010_0101u64.rotate_left(rotation);
+            assert_eq!(
+                index.candidates(&signature(changed), 4).collect::<Vec<_>>(),
+                vec![0, 1],
+            );
         }
     }
 }

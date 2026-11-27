@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       full_validation:
-        description: Run all corpus sizes and the Windows Recycle Bin round trip
+        description: Run the benchmark at all four corpus sizes
         type: boolean
         default: false
       publish:
@@ -53,9 +53,6 @@ jobs:
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
           }
-      - name: Recycle Bin recovery
-        if: inputs.full_validation || inputs.publish
-        run: cargo test --locked --release --bin imagetwin recycle_and_restore_test_file -- --ignored
       - name: Build MSI
         run: |
           dotnet tool install wix --tool-path wix-tools --version 5.0.2
@@ -82,6 +79,8 @@ jobs:
               throw "MSI uninstall failed with exit code $($uninstall.ExitCode)"
             }
           }
+      - name: Recycle Bin recovery
+        run: cargo test --locked --release --bin imagetwin recycle_and_restore_test_file -- --ignored
       - uses: actions/upload-artifact@v4
         with:
           name: ImageTwin-Windows-x64
