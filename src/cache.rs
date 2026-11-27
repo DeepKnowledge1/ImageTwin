@@ -32,20 +32,24 @@ impl Cache {
     pub(crate) fn get(&self, path: &Path, stamp: &str) -> Option<Signature> {
         let path = path.to_str()?;
         self.0
-            .query_row(
+            .prepare_cached(
                 "SELECT phash,dhash,width,height,rgb FROM visual_v1 WHERE path=?1 AND stamp=?2",
-                params![path, stamp],
-                |row| {
-                    let rgb: Vec<u8> = row.get(4)?;
-                    Ok(rgb.try_into().ok().map(|rgb| Signature {
-                        phash: row.get::<_, i64>(0).unwrap_or_default() as u64,
-                        dhash: row.get::<_, i64>(1).unwrap_or_default() as u64,
-                        width: row.get(2).unwrap_or_default(),
-                        height: row.get(3).unwrap_or_default(),
-                        rgb,
-                    }))
-                },
             )
+            .ok()?
+            .query_row(params![path, stamp], |row| {
+                let phash = row.get::<_, i64>(0)? as u64;
+                let dhash = row.get::<_, i64>(1)? as u64;
+                let width = row.get(2)?;
+                let height = row.get(3)?;
+                let rgb: Vec<u8> = row.get(4)?;
+                Ok(rgb.try_into().ok().map(|rgb| Signature {
+                    phash,
+                    dhash,
+                    width,
+                    height,
+                    rgb,
+                }))
+            })
             .optional()
             .ok()
             .flatten()

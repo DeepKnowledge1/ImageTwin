@@ -11,12 +11,12 @@ cargo test --locked --all-targets
 cargo run --locked --release
 ```
 
-The Windows workflow runs formatting checks and tests, compiles the desktop executable, runs a cold and warm scan on a generated corpus, and builds and smoke-tests the x64 MSI. The executable and MSI are uploaded as run artifacts after those steps succeed.
+The Windows workflow runs formatting checks and tests, compiles the desktop executable, runs a cold and warm scan on a generated corpus, and builds and smoke-tests the x64 MSI. The executable and MSI are uploaded as run artifacts after those steps succeed. Manually dispatched runs can validate all four corpus sizes and test Recycle Bin recovery. Publishing is opt-in on an existing tag matching the package version and requires full validation.
 
 ## How scanning works
 
 - Exact scans group files by byte length and hash the first and last 64 KiB of large files with BLAKE3. Files that share the sampled digest receive a full BLAKE3 digest. Small files are hashed in full during the sample pass.
-- Visual scans compute pHash and dHash using an orientation-corrected image. Hash bands produce candidates, which are checked against both hash distances, aspect ratio and a downsampled RGB comparison. Each match is verified against its group's reference image. The keep recommendation prefers pixel count, then file size.
+- Visual scans compute pHash and dHash using an orientation-corrected image. pHash bands produce candidates, which are checked against both hash distances, aspect ratio and a downsampled RGB comparison. Each match is verified against its group's reference image. The keep recommendation prefers pixel count, then file size.
 - SQLite reuses visual signatures when the path, size and timestamps match. The Windows cache is stored under `%LOCALAPPDATA%\ImageTwin`. Exact scans read current file content. Delete the cache while the application is closed to force fresh visual signatures.
 - The scanner batches hash work and limits visual decoding to four workers. Discovery and the in-memory index still grow with the number of files, and common hashes can increase candidate checks. Pause and cancel are cooperative. An image decode already underway can finish before the operation settles.
 - Recycling requires confirmation for each exact copy and fresh hashes of both paths. Use **Restore** in the Windows Recycle Bin to recover an item. Visual candidates are review-only.

@@ -56,6 +56,9 @@ fn recycle_verified(keeper: &Path, candidate: &Path) -> Result<(), String> {
     if !ordinary_file(keeper) || !ordinary_file(candidate) {
         return Err("The two paths must still refer to regular files.".into());
     }
+    if same_file::is_same_file(keeper, candidate).map_err(|error| error.to_string())? {
+        return Err("These paths point to the same underlying file.".into());
+    }
     match (hash(keeper), hash(candidate)) {
         (Ok(a), Ok(b)) if a == b => trash::delete(candidate).map_err(|error| error.to_string()),
         _ => Err("The two files no longer match or could not be verified.".into()),
@@ -477,5 +480,44 @@ mod tests {
         std::fs::write(&candidate, b"edit").unwrap();
         assert!(recycle_verified(&keeper, &candidate).is_err());
         assert_eq!(std::fs::read(candidate).unwrap(), b"edit");
+    }
+    #[test]
+    fn hard_link_is_never_recycled() {
+        let directory = tempfile::tempdir().unwrap();
+        let keeper = directory.path().join("keeper.png");
+        let candidate = directory.path().join("link.png");
+        std::fs::write(&keeper, b"copy").unwrap();
+        std::fs::hard_link(&keeper, &candidate).unwrap();
+        assert!(recycle_verified(&keeper, &candidate).is_err());
+        assert!(candidate.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires an interactive Windows user with a Recycle Bin"]
+    fn recycle_and_restore_test_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let keeper = directory.path().join("keeper.png");
+        let candidate = directory.path().join("candidate.png");
+        std::fs::write(&keeper, b"imagetwin recycle test").unwrap();
+        std::fs::copy(&keeper, &candidate).unwrap();
+        recycle_verified(&keeper, &candidate).unwrap();
+        assert!(!candidate.exists());
+        let parent = directory.path().canonicalize().unwrap();
+        let removed = trash::os_limited::list()
+            .unwrap()
+            .into_iter()
+            .find(|item| {
+                let original = item.original_path();
+                original.file_name() == candidate.file_name()
+                    && original
+                        .parent()
+                        .and_then(|path| path.canonicalize().ok())
+                        .as_ref()
+                        == Some(&parent)
+            })
+            .expect("test file should be recoverable");
+        trash::os_limited::restore_all([removed]).unwrap();
+        assert_eq!(std::fs::read(candidate).unwrap(), b"imagetwin recycle test");
     }
 }

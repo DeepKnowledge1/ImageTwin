@@ -19,6 +19,11 @@ pub fn open_image(path: &Path) -> image::ImageResult<DynamicImage> {
     reader.limits(limits);
     let mut decoder = reader.into_decoder()?;
     use image::ImageDecoder;
+    if decoder.total_bytes() > 96 * 1024 * 1024 {
+        return Err(image::ImageError::Limits(
+            image::error::LimitError::from_kind(image::error::LimitErrorKind::InsufficientMemory),
+        ));
+    }
     let orientation = decoder.orientation()?;
     let mut image = DynamicImage::from_decoder(decoder)?;
     image.apply_orientation(orientation);
@@ -80,7 +85,7 @@ impl Signature {
     pub(crate) fn distance(&self, other: &Self, threshold: u32) -> Option<u32> {
         let p = (self.phash ^ other.phash).count_ones();
         let d = (self.dhash ^ other.dhash).count_ones();
-        if p.min(d) > threshold || p.max(d) > threshold + 8 {
+        if p > threshold || d > threshold + 8 {
             return None;
         }
         let a = u64::from(self.width) * u64::from(other.height);
@@ -104,24 +109,20 @@ pub(crate) struct VisualIndex {
 }
 
 impl VisualIndex {
-    fn bands(hash: u64, threshold: u32) -> impl Iterator<Item = (usize, u64)> {
-        let count = (threshold + 1) as usize;
+    fn bands(hash: u64, threshold: u32) -> impl Iterator<Item = (usize, u64, usize)> {
+        let count = (threshold as usize / 2 + 1).max(2);
         (0..count).map(move |band| {
             let start = band * 64 / count;
             let end = (band + 1) * 64 / count;
-            let mask = u64::MAX >> (64 - (end - start));
-            (band, (hash >> start) & mask)
+            let width = end - start;
+            let mask = u64::MAX >> (64 - width);
+            (band, (hash >> start) & mask, width)
         })
     }
 
-    fn keys(signature: &Signature, threshold: u32) -> impl Iterator<Item = (usize, u64)> {
-        Self::bands(signature.phash, threshold)
-            .chain(Self::bands(signature.dhash, threshold).map(|(band, value)| (band + 9, value)))
-    }
-
     pub(crate) fn insert(&mut self, signature: &Signature, threshold: u32, index: usize) {
-        for key in Self::keys(signature, threshold) {
-            self.buckets.entry(key).or_default().push(index);
+        for (band, value, _) in Self::bands(signature.phash, threshold) {
+            self.buckets.entry((band, value)).or_default().push(index);
         }
     }
 
@@ -130,7 +131,14 @@ impl VisualIndex {
         signature: &Signature,
         threshold: u32,
     ) -> impl Iterator<Item = usize> + '_ {
-        Self::keys(signature, threshold)
+        // With more than threshold / 2 bands, some band has at most one mismatch.
+        // At thresholds below two, at least one of the two bands is identical.
+        Self::bands(signature.phash, threshold)
+            .flat_map(move |(band, value, width)| {
+                let flips = if threshold < 2 { 0 } else { width };
+                std::iter::once((band, value))
+                    .chain((0..flips).map(move |bit| (band, value ^ (1 << bit))))
+            })
             .filter_map(|key| self.buckets.get(&key))
             .flatten()
             .copied()

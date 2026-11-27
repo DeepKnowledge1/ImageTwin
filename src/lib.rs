@@ -280,7 +280,7 @@ fn group_visual(
         .build();
     let mut index = visual::VisualIndex::default();
     let mut representatives: Vec<(visual::Signature, Vec<usize>)> = Vec::new();
-    let mut checked = HashSet::new();
+    let mut checked = Vec::new();
     let mut quality = vec![0; all.len()];
     for (batch_number, batch) in all.chunks(128).enumerate() {
         if !ready() {
@@ -335,21 +335,29 @@ fn group_visual(
             if let Some(stamp) = stamp {
                 updates.push((&all[id].path, stamp, signature.clone()));
             }
-            checked.clear();
-            let best = index
-                .candidates(&signature, threshold)
-                .filter(|id| checked.insert(*id))
-                .filter_map(|id| {
-                    signature
-                        .distance(&representatives[id].0, threshold)
-                        .map(|distance| (distance, id))
-                })
-                .min();
+            let mut best = None;
+            for candidate in index.candidates(&signature, threshold) {
+                if checked[candidate] == id {
+                    continue;
+                }
+                checked[candidate] = id;
+                if let Some(distance) = signature.distance(&representatives[candidate].0, threshold)
+                {
+                    let score = (distance, candidate);
+                    if best.is_none_or(|previous| score < previous) {
+                        best = Some(score);
+                    }
+                    if distance == 0 {
+                        break;
+                    }
+                }
+            }
             if let Some((_, representative)) = best {
                 representatives[representative].1.push(id);
             } else {
                 index.insert(&signature, threshold, representatives.len());
                 representatives.push((signature, vec![id]));
+                checked.push(id);
             }
         }
         if let Some(database) = cache {
