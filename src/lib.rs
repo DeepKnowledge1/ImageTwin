@@ -1,6 +1,8 @@
 mod cache;
 mod control;
+mod people;
 mod review;
+pub use people::{scan_without_people, NO_PERSON};
 mod visual;
 pub use review::{recycle_items, Removal, Snapshot};
 

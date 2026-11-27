@@ -39,3 +39,10 @@ foreach ($n in 1000, 10000, 100000, 1000000) {
 ```
 
 The benchmark reports file count, elapsed seconds, throughput, errors, group count and cache hits. Record the CPU, memory, filesystem and storage device with your results. The generated 32 × 32 BMPs exercise discovery, hash filtering and index behavior. Use your own corpus to measure realistic decode costs and match accuracy.
+
+
+## Find images without people
+
+Choose folders, then click **Find images without people**. This separate, review-only scan uses the YOLOX-Tiny COCO person detector locally. The installer includes the model. Images stay on your computer during scanning. The results show **No person detected** because the model can miss people, especially small or partly hidden subjects. GIFs and animated PNG/WebP files are skipped. Multi-page TIFFs are checked using the decoded image only. Unreadable images are counted as errors and left out of the results.
+
+Windows CI prepares the pinned model through `scripts/fetch-person-detector.ps1`. To build this mode locally, run that script before building on Windows or download the [official YOLOX-Tiny ONNX model](https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_tiny.onnx) into `assets/yolox_tiny.onnx` and verify SHA-256 `427cc366d34e27ff7a03e2899b5e3671425c262ea2291f88bb942bc1cc70b0f7`. The [original YOLOX license](assets/YOLOX-LICENSE.txt) accompanies the Windows builds.

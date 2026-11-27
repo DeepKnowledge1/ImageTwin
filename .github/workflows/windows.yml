@@ -26,6 +26,8 @@ jobs:
         with:
           components: rustfmt
       - uses: Swatinem/rust-cache@v2
+      - name: Prepare the local person detector
+        run: ./scripts/fetch-person-detector.ps1
       - run: cargo fmt --all -- --check
       - run: cargo test --locked --release --all-targets
       - run: cargo build --locked --release --bin imagetwin --example scan_benchmark
@@ -62,7 +64,8 @@ jobs:
           $version = ($metadata.packages | Where-Object { $_.name -eq 'imagetwin' }).version
           New-Item -ItemType Directory -Path dist
           Copy-Item target/release/imagetwin.exe dist/imagetwin.exe
-          & ./wix-tools/wix.exe build installer/ImageTwin.wxs -arch x64 -d "Executable=dist/imagetwin.exe" -d "ProductVersion=$version" -o dist/ImageTwin-x64.msi
+          Copy-Item assets/YOLOX-LICENSE.txt dist/YOLOX-LICENSE.txt
+          & ./wix-tools/wix.exe build installer/ImageTwin.wxs -arch x64 -d "Executable=dist/imagetwin.exe" -d "ProductVersion=$version" -d "DetectorLicense=dist/YOLOX-LICENSE.txt" -o dist/ImageTwin-x64.msi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install, open and uninstall ImageTwin
         run: |
@@ -123,6 +126,7 @@ jobs:
             dist/imagetwin.exe
             dist/ImageTwin-x64.msi
             dist/ImageTwin-*.png
+            dist/YOLOX-LICENSE.txt
           if-no-files-found: error
 
   publish:
@@ -143,4 +147,4 @@ jobs:
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
           test "v$version" = "$GITHUB_REF_NAME"
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/imagetwin.exe dist/ImageTwin-x64.msi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/imagetwin.exe dist/ImageTwin-x64.msi dist/YOLOX-LICENSE.txt
