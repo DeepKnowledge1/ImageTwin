@@ -29,6 +29,7 @@ impl ScanControl {
             2 => "Comparing visual signatures",
             3 => "Preparing comparison",
             4 => "Checking images for people",
+            5 => "Inspecting Windows shortcuts",
             _ => "Discovering images",
         }
     }

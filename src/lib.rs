@@ -2,7 +2,11 @@ mod cache;
 mod control;
 mod people;
 mod review;
+mod shortcuts;
 pub use people::{scan_without_people, NO_PERSON};
+#[cfg(windows)]
+pub use shortcuts::scan_image_shortcuts;
+pub use shortcuts::{ShortcutTarget, TargetStatus, IMAGE_SHORTCUT};
 mod visual;
 pub use review::{recycle_items, Removal, Snapshot};
 
@@ -41,6 +45,8 @@ pub struct Group {
 #[derive(Default, Serialize)]
 pub struct Report {
     pub groups: Vec<Group>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub shortcuts: HashMap<PathBuf, ShortcutTarget>,
     pub errors: usize,
     pub discovered: usize,
     pub skipped: usize,
