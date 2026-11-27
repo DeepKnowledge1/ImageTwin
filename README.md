@@ -1,13 +1,40 @@
 # ImageTwin
-Native Rust desktop prototype for offline duplicate image detection.
 
-## Build
-Install stable Rust and the Visual Studio C++ build tools on Windows.
-Run `cargo run --release`. Run `cargo test` for the initial regression test.
-GitHub Actions builds a Windows executable on pushes when workflow permissions allow.
+ImageTwin scans local folders for byte-identical images and visually similar copies. It runs offline and keeps visual candidates available for review.
 
-## Features
-Multiple folders, exact BLAKE3 hashing after size filtering, parallel decoding and hashing, indexed 64-bit dHash candidate grouping, cancellation, side-by-side previews and confirmed recycling of exact duplicates only. Files are rehashed before recycling. Visual groups are review-only. Exact and visual groups can overlap.
+## Build and test
 
-## Limitations
-Initial implementation, not a validated commercial release. No persistent cache, installer, pause/resume, deep embeddings, RAW/HEIC support or measured performance yet. Band indexing can degrade on highly repetitive images; representative grouping is not exhaustive. Preview decoding is synchronous. Do not use on irreplaceable files without backups. Hard links and concurrent file modifications require further safety testing. Windows build and tests must be verified in CI.
+Install stable Rust and the Visual Studio C++ build tools on Windows. Run:
+
+```powershell
+cargo test --locked --all-targets
+cargo run --locked --release
+```
+
+The Windows workflow runs formatting checks and tests, compiles the desktop executable, runs a cold and warm scan on a generated corpus, and builds and smoke-tests the x64 MSI. The executable and MSI are uploaded as run artifacts after those steps succeed.
+
+## How scanning works
+
+- Exact scans group files by byte length and hash the first and last 64 KiB of large files with BLAKE3. Files that share the sampled digest receive a full BLAKE3 digest. Small files are hashed in full during the sample pass.
+- Visual scans compute pHash and dHash using an orientation-corrected image. Hash bands produce candidates, which are checked against both hash distances, aspect ratio and a downsampled RGB comparison. Each match is verified against its group's reference image. The keep recommendation prefers pixel count, then file size.
+- SQLite reuses visual signatures when the path, size and timestamps match. The Windows cache is stored under `%LOCALAPPDATA%\ImageTwin`. Exact scans read current file content. Delete the cache while the application is closed to force fresh visual signatures.
+- The scanner batches hash work and limits visual decoding to four workers. Discovery and the in-memory index still grow with the number of files, and common hashes can increase candidate checks. Pause and cancel are cooperative. An image decode already underway can finish before the operation settles.
+- Recycling requires confirmation for each exact copy and fresh hashes of both paths. Use **Restore** in the Windows Recycle Bin to recover an item. Visual candidates are review-only.
+
+ONNX embeddings are optional in the design and are currently omitted. GIFs and other multi-frame formats are compared using the decoded image, without frame-by-frame verification. Tests for Windows shell behavior and performance on representative real-world photo libraries are required before promoting a build to v1.0.
+
+## Reproduce the scan benchmarks
+
+Build the benchmark and generate the four corpus sizes. Run each visual scan twice with a new SQLite database to compare initial and incremental scans. The corpus generator requires an unused output directory.
+
+```powershell
+cargo build --locked --release --example scan_benchmark
+foreach ($n in 1000, 10000, 100000, 1000000) {
+    python scripts/generate_corpus.py "bench-$n" $n
+    .\target\release\examples\scan_benchmark.exe "bench-$n" exact
+    .\target\release\examples\scan_benchmark.exe "bench-$n" visual "bench-$n.sqlite"
+    .\target\release\examples\scan_benchmark.exe "bench-$n" visual "bench-$n.sqlite"
+}
+```
+
+The benchmark reports file count, elapsed seconds, throughput, errors, group count and cache hits. Record the CPU, memory, filesystem and storage device with your results. The generated 32 × 32 BMPs exercise discovery, hash filtering and index behavior. Use your own corpus to measure realistic decode costs and match accuracy.

@@ -1,14 +1,60 @@
 name: Windows build
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test
-      - run: cargo build --release
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+      - run: cargo test --locked --all-targets
+      - run: cargo build --locked --release --bin imagetwin --example scan_benchmark
+      - name: Benchmark smoke test
+        run: |
+          python scripts/generate_corpus.py smoke-corpus 1000
+          & ./target/release/examples/scan_benchmark.exe smoke-corpus visual smoke.sqlite
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./target/release/examples/scan_benchmark.exe smoke-corpus visual smoke.sqlite
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build MSI
+        run: |
+          dotnet tool install wix --tool-path wix-tools --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($metadata.packages | Where-Object { $_.name -eq 'imagetwin' }).version
+          New-Item -ItemType Directory -Path dist
+          Copy-Item target/release/imagetwin.exe dist/imagetwin.exe
+          & ./wix-tools/wix.exe build installer/ImageTwin.wxs -arch x64 -d "Executable=dist/imagetwin.exe" -d "ProductVersion=$version" -o dist/ImageTwin-x64.msi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Smoke test MSI
+        run: |
+          $msi = (Resolve-Path dist/ImageTwin-x64.msi).Path
+          $app = Join-Path $env:ProgramFiles 'ImageTwin\imagetwin.exe'
+          $install = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "MSI install exited $($install.ExitCode)" }
+          try {
+            if ((Get-FileHash $app).Hash -ne (Get-FileHash dist/imagetwin.exe).Hash) {
+              throw 'Installed executable differs from the build'
+            }
+          } finally {
+            $uninstall = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /norestart" -Wait -PassThru
+            if ($uninstall.ExitCode -ne 0 -or (Test-Path $app)) {
+              throw "MSI uninstall failed with exit code $($uninstall.ExitCode)"
+            }
+          }
       - uses: actions/upload-artifact@v4
         with:
-          name: ImageTwin-Windows
-          path: target/release/imagetwin.exe
+          name: ImageTwin-Windows-x64
+          path: |
+            dist/imagetwin.exe
+            dist/ImageTwin-x64.msi
+          if-no-files-found: error
