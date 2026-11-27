@@ -542,12 +542,35 @@ impl App {
         } else {
             "Visual matches"
         });
-        let disabled = report.cancelled || self.locked();
+        let disabled = self.locked();
+        let verified = group
+            .items
+            .iter()
+            .filter(|item| item.snapshot.is_some())
+            .count();
+        if verified < group.items.len() {
+            ui.label(
+                "Some copies were not verified. Finish a scan to make those copies selectable.",
+            );
+        }
         ui.add_enabled_ui(!disabled, |ui| {
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Select all in group").clicked() {
-                    self.checked
-                        .extend(group.items.iter().map(|item| item.path.clone()));
+                let label = if verified == group.items.len() {
+                    "Select all in group"
+                } else {
+                    "Select verified copies"
+                };
+                if ui
+                    .add_enabled(verified > 0, egui::Button::new(label))
+                    .clicked()
+                {
+                    self.checked.extend(
+                        group
+                            .items
+                            .iter()
+                            .filter(|item| item.snapshot.is_some())
+                            .map(|item| item.path.clone()),
+                    );
                 }
                 if ui.button("Clear group selection").clicked() {
                     for item in &group.items {
@@ -565,20 +588,23 @@ impl App {
                     ui.push_id(id, |ui| {
                         ui.horizontal(|ui| {
                             let mut selected = self.checked.contains(&item.path);
+                            let eligible = !disabled && item.snapshot.is_some();
                             let name = item.path.file_name().unwrap_or_default().to_string_lossy();
-                            let checkbox = ui.add_enabled(
-                                !disabled,
-                                egui::Checkbox::without_text(&mut selected),
-                            );
+                            let checkbox = ui
+                                .add_enabled(eligible, egui::Checkbox::without_text(&mut selected));
                             checkbox.widget_info(|| {
                                 egui::WidgetInfo::selected(
                                     egui::WidgetType::Checkbox,
-                                    !disabled,
+                                    eligible,
                                     selected,
                                     format!("Select {name} for removal"),
                                 )
                             });
-                            if checkbox.on_hover_text("Select for removal").changed() {
+                            if checkbox
+                                .on_disabled_hover_text("Finish a scan to verify this copy")
+                                .on_hover_text("Select for removal")
+                                .changed()
+                            {
                                 if selected {
                                     self.checked.insert(item.path.clone());
                                 } else {
@@ -652,7 +678,11 @@ impl App {
                 .groups
                 .iter()
                 .flat_map(|group| &group.items)
-                .filter(|item| self.checked.contains(&item.path) && seen.insert(item.path.clone()))
+                .filter(|item| {
+                    item.snapshot.is_some()
+                        && self.checked.contains(&item.path)
+                        && seen.insert(item.path.clone())
+                })
                 .cloned()
                 .collect();
             let emptied_groups = report
