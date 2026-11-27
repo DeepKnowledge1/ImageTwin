@@ -1,46 +1,175 @@
-<p align="center">
-  <img src="docs/banner.png" width="100%" alt="ImageTwin banner"/>
-</p>
+<div align="center">
+
+<img src="docs/banner.png" width="100%" alt="ImageTwin — Find the twins. Keep the best." />
 
 # ImageTwin
 
-ImageTwin scans local folders for byte-identical images and visually similar copies. It runs offline and keeps visual candidates available for review.
+### Less clutter. More space. Keep what matters.
 
-## Build and test
+Find duplicate photos, discover visual lookalikes, clean up image shortcuts,<br>and review photos without detected people — all from one Windows desktop app.
 
-Install stable Rust and the Visual Studio C++ build tools on Windows. The Windows desktop uses Direct3D 12. Run:
+[![Download ImageTwin](https://img.shields.io/badge/Download-ImageTwin-2563EB?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/DeepKnowledge1/ImageTwin/releases/latest)
+[![All releases](https://img.shields.io/badge/View-Releases-24292F?style=for-the-badge&logo=github)](https://github.com/DeepKnowledge1/ImageTwin/releases)
+
+[![Release](https://img.shields.io/github/v/release/DeepKnowledge1/ImageTwin?color=2563eb&label=release)](https://github.com/DeepKnowledge1/ImageTwin/releases)
+![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D4)
+![Rust](https://img.shields.io/badge/built%20with-Rust-DEA584?logo=rust&logoColor=white)
+![Privacy](https://img.shields.io/badge/scanning-100%25%20offline-16836B)
+[![Issues](https://img.shields.io/github/issues/DeepKnowledge1/ImageTwin)](https://github.com/DeepKnowledge1/ImageTwin/issues)
+
+[Features](#-four-ways-to-find-image-clutter) · [Get started](#-get-started) · [Safety](#-your-files-your-decision) · [Performance](#-engineered-for-efficiency) · [Developers](#-for-developers)
+
+</div>
+
+---
+
+## Your photo library deserves better than endless copies.
+
+The same photo in multiple folders. Near-identical exports. Broken shortcuts. Images you no longer need. ImageTwin helps you discover these files, compare them and decide what stays — without uploading your photos to a cloud service.
+
+<table>
+<tr>
+<td width="33%" align="center"><h3>⚡ Efficient</h3>Hash filtering, parallel decoding and reusable visual signatures.</td>
+<td width="33%" align="center"><h3>🔒 Private</h3>Local scanning and offline person detection.</td>
+<td width="33%" align="center"><h3>🛡️ In control</h3>Review selected files before sending them to the Recycle Bin.</td>
+</tr>
+</table>
+
+## ✨ Four ways to find image clutter
+
+<table>
+<tr>
+<td width="50%" valign="top"><h3>01 · Exact duplicates</h3>🔍 <b>Same file. Multiple copies.</b><br><br>Identify byte-identical images using BLAKE3 hashing, even when their filenames differ.</td>
+<td width="50%" valign="top"><h3>02 · Visual matches</h3>🖼️ <b>Different files. Similar appearance.</b><br><br>Discover visually similar candidates, compare them side by side and review the suggested copy to keep.</td>
+</tr>
+<tr>
+<td valign="top"><h3>03 · Image shortcuts</h3>🔗 <b>Find links, not just photos.</b><br><br>Inspect Windows .lnk shortcuts, target paths and missing targets. Recycle the shortcut without removing its target image.</td>
+<td valign="top"><h3>04 · Photos without detected people</h3>👤 <b>Review your collection with offline AI.</b><br><br>Use the bundled YOLOX-Tiny person detector to identify images labeled “No person detected.” Always review the results.</td>
+</tr>
+</table>
+
+| What are you looking for? | Scan mode |
+| :--- | :--- |
+| Identical copies with different names | Exact duplicates |
+| Images that look alike | Visual matching |
+| Image shortcuts, including missing targets | Find image shortcuts |
+| Photos with no detected person | Find images without people |
+
+## 🚀 Get started
+
+Visit the [GitHub Releases page](https://github.com/DeepKnowledge1/ImageTwin/releases) and choose a published Windows x64 MSI installer or EXE, if available. If no release has been published yet, see the developer build instructions below.
+
+<table>
+<tr>
+<td width="33%" align="center"><h2>01</h2>📂<h3>Add folders</h3>Use the folder picker or drag folders into ImageTwin.</td>
+<td width="33%" align="center"><h2>02</h2>🔎<h3>Scan & compare</h3>Find matches and inspect the results side by side.</td>
+<td width="33%" align="center"><h2>03</h2>♻️<h3>Review & recycle</h3>Choose unwanted copies, confirm the paths and recycle.</td>
+</tr>
+</table>
+
+> [!TIP]
+> Enable **Exclude icons and thumbnails** to skip ICO files, known thumbnail-cache folders and images with both dimensions below your configured threshold (128 pixels by default). This option is off initially and does not affect shortcut scanning.
+
+## 🛡️ Your files, your decision
+
+| Protection | How it helps |
+| :--- | :--- |
+| Offline scanning | Your photos stay on your computer during scanning. |
+| Explicit review | Choose which copies to recycle. |
+| Path confirmation | Inspect every selected path before confirming. |
+| Group warning | See a warning when every copy in a group is selected. |
+| File revalidation | File identity and contents are checked before recycling. |
+| Windows Recycle Bin | Recover recycled files using Restore while they remain available. |
+| Shortcut protection | Recycling a shortcut leaves its target image in place. |
+
+> [!IMPORTANT]
+> Visual matches are candidates, not proof that images are interchangeable. Person detection can miss small or partly hidden people. Review results before recycling and maintain backups of important files.
+
+## ⚙️ Engineered for efficiency
+
+```mermaid
+flowchart LR
+    A[Selected folders] --> B[File discovery]
+    B --> C[Exact hash matching]
+    B --> D[Visual signatures]
+    E[(SQLite cache)] <--> D
+    C --> F[Match groups]
+    D --> F
+    F --> G[User review]
+    G --> H[Windows Recycle Bin]
+```
+
+<div align="center">
+
+| **BLAKE3** | **pHash + dHash** | **SQLite** | **Rust** |
+| :---: | :---: | :---: | :---: |
+| Exact matching | Visual signatures | Warm-scan reuse | Native implementation |
+
+</div>
+
+ImageTwin batches hashing, uses up to four visual decoding workers and supports pausing and cancellation. An active decode may finish before a scan stops.
+
+<details>
+<summary><b>Explore the matching engine and cache</b></summary>
+
+- **Exact matching** groups files by size. It hashes small files in full and samples the first and last 64 KiB of larger files with BLAKE3. Larger files with the same sampled digest receive a full BLAKE3 hash.
+- **Visual matching** corrects image orientation, then computes pHash and dHash signatures. A pHash index finds candidates, which ImageTwin checks against the group’s reference image using both hash distances, aspect ratio, and a downsampled RGB comparison. The keep recommendation favors higher pixel count, then larger file size. Visual matching uses the decoded image from GIFs and other multi-frame formats. ONNX embeddings are currently omitted from visual matching.
+- **Caching** stores visual signatures in SQLite under `%LOCALAPPDATA%\ImageTwin`. A cached signature is reused when the path and encoded content match. Inputs larger than 16 MiB bypass the signature cache. Exact scans read current file contents. To force fresh visual signatures, close ImageTwin and delete its cache.
+- **Scan controls** let you pause or cancel. A decode already in progress can finish before the scan stops. ImageTwin batches hashing and uses up to four visual decoding workers. Larger libraries require more memory for discovery and indexing, and common hashes can increase the number of candidate comparisons.
+- **Recycling** checks file identity and contents before asking Windows to recycle a selected path. ImageTwin updates the results and cache after a successful move and reports failures by path.
+
+</details>
+
+<details>
+<summary><b>Person detection and image-format limitations</b></summary>
+
+Choose **Find images without people** to review photos using the offline YOLOX-Tiny person detector included in the Windows installer. Results are labeled **No person detected**. Review them before deciding what to keep, since the detector can miss people who are small or partly hidden.
+
+This mode skips GIFs and animated PNG and WebP files. For multipage TIFFs, it checks the decoded image. ImageTwin counts unreadable images as errors and leaves them out of the results.
+
+</details>
+
+## 🧑‍💻 For developers
+
+<details>
+<summary><b>Build and test on Windows</b></summary>
+
+Install stable Rust and the Visual Studio C++ build tools. The Windows desktop app uses Direct3D 12.
 
 ```powershell
 cargo test --locked --all-targets
 cargo run --locked --release
 ```
 
-The Windows workflow runs formatting checks and tests, compiles the desktop executable, runs a cold and warm scan on a generated corpus, builds the x64 MSI and tests install, desktop startup and uninstall, and tests a Recycle Bin round trip. The executable and MSI are uploaded as run artifacts after those steps succeed. Manually dispatched runs can benchmark 1K, 10K and 100K images, with 1M available as an optional stress tier. Publishing is opt-in on an existing tag matching the package version and requires full validation.
+To include the offline person detector in a local build, run `.\scripts\fetch-person-detector.ps1` before building. You can also download the [official YOLOX-Tiny ONNX model](https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_tiny.onnx), save it as `assets/yolox_tiny.onnx`, and verify its SHA-256.
 
-## How scanning works
+```text
+427cc366d34e27ff7a03e2899b5e3671425c262ea2291f88bb942bc1cc70b0f7
+```
 
-- Exact scans group files by byte length and hash the first and last 64 KiB of large files with BLAKE3. Files that share the sampled digest receive a full BLAKE3 digest. Small files are hashed in full during the sample pass.
-- Visual scans compute pHash and dHash using an orientation-corrected image. pHash bands index distinct hashes and produce candidates, which are checked against both hash distances, aspect ratio and a downsampled RGB comparison. Each match is verified against its group's reference image. The keep recommendation prefers pixel count, then file size.
-- SQLite reuses visual signatures when the path and encoded content match. Inputs larger than 16 MiB bypass the signature cache. The Windows cache is stored under `%LOCALAPPDATA%\ImageTwin`. Exact scans read current file content. Delete the cache while the application is closed to force fresh visual signatures.
-- The scanner batches hash work and limits visual decoding to four workers. Discovery and the in-memory index still grow with the number of files, and common hashes can increase candidate checks. Pause and cancel are cooperative. An image decode already underway can finish before the operation settles.
-- Add folders with the folder picker or by dropping them into the window. **Exclude icons and thumbnails** is off by default. It skips ICO files, known thumbnail caches, and files whose width and height are both below the saved threshold (128 px by default).
-- Compare exact or visual matches, then select the copies to recycle. The confirmation lists every selected path and identifies groups where the selection includes every copy. ImageTwin checks file identity and contents before recycling, updates the results and cache after successful moves, and reports failures by path. Recover items with **Restore** in the Windows Recycle Bin.
+The [YOLOX license](assets/YOLOX-LICENSE.txt) accompanies Windows builds.
 
-### Find Windows image shortcuts
+</details>
 
-Add folders and choose **Find image shortcuts**. This separate scan checks Windows `.lnk` files pointing to supported image formats, including links whose targets are missing. Results show the shortcut path, target path, and target status. Select any shortcuts you want to recycle and review the confirmation. ImageTwin moves the selected shortcut files to the Recycle Bin and leaves their target images in place. The duplicate scan's visual matching and icon or thumbnail exclusions do not apply to this mode.
+<details>
+<summary><b>Windows validation and release pipeline</b></summary>
 
-ONNX embeddings are optional in the design and are currently omitted. GIFs and other multi-frame formats are compared using the decoded image, without frame-by-frame verification. Tests for Windows shell behavior and performance on representative real-world photo libraries are required before promoting a build to v1.0.
+The Windows workflow checks formatting and runs tests, builds the desktop executable and x64 MSI, and measures cold and warm scans on generated images. It also checks installation, desktop startup, uninstall, and a Recycle Bin round trip. The EXE and MSI are available as workflow artifacts.
 
-[Windows acceptance and release procedures](docs/windows-acceptance.md) cover the desktop and installer checks.
+Manual workflow runs can benchmark 1,000, 10,000, and 100,000 images, with an optional 1 million-image stress run. Publishing is opt-in and requires full validation and an existing tag that matches the package version. Stable release validation also requires Windows Shell checks and performance measurements on representative photo libraries. [Windows acceptance and release procedures](docs/windows-acceptance.md)
 
-## Reproduce the scan benchmarks
+</details>
 
-Build the benchmark and generate the four corpus sizes. Run each visual scan twice with a new SQLite database to compare initial and incremental scans. The corpus generator requires an unused output directory.
+<details>
+<summary><b>Reproduce scan benchmarks — 1K to 1M images</b></summary>
+
+Generate each corpus in a new directory. For visual scans, start with a fresh SQLite database, then reuse it for the second scan to measure the effect of the cache.
 
 ```powershell
 cargo build --locked --release --example scan_benchmark
-foreach ($n in 1000, 10000, 100000, 1000000) {
+
+# Add 1000000 to the list for the optional stress run.
+foreach ($n in 1000, 10000, 100000) {
     python scripts/generate_corpus.py "bench-$n" $n
     .\target\release\examples\scan_benchmark.exe "bench-$n" exact
     .\target\release\examples\scan_benchmark.exe "bench-$n" visual "bench-$n.sqlite"
@@ -48,11 +177,24 @@ foreach ($n in 1000, 10000, 100000, 1000000) {
 }
 ```
 
-The benchmark reports file count, elapsed seconds, throughput, errors, group count, cache hits and peak process memory. Append `--cancel` after the cache path to measure cancellation latency once progress passes 100 discovered files. Record the CPU, memory, filesystem and storage device with your results. The generated 32 × 32 BMPs exercise discovery, hash filtering and index behavior. Use your own corpus to measure realistic decode costs and match accuracy.
+The benchmark reports file count, elapsed time, throughput, errors, group count, cache hits, and peak process memory. To measure cancellation latency during discovery, append `--cancel` after the cache path. The benchmark requests cancellation once at least 100 files have been discovered.
 
+Record the CPU, memory, filesystem, and storage device alongside your results. The generated 32 × 32 BMPs exercise discovery, hash filtering, and indexing. Use a representative photo library to measure real-world decoding costs and match accuracy.
 
-## Find images without people
+</details>
 
-Choose folders, then click **Find images without people**. This separate, review-only scan uses the YOLOX-Tiny COCO person detector locally. The installer includes the model. Images stay on your computer during scanning. The results show **No person detected** because the model can miss people, especially small or partly hidden subjects. GIFs and animated PNG/WebP files are skipped. Multi-page TIFFs are checked using the decoded image only. Unreadable images are counted as errors and left out of the results.
+---
 
-Windows CI prepares the pinned model through `scripts/fetch-person-detector.ps1`. To build this mode locally, run that script before building on Windows or download the [official YOLOX-Tiny ONNX model](https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_tiny.onnx) into `assets/yolox_tiny.onnx` and verify SHA-256 `427cc366d34e27ff7a03e2899b5e3671425c262ea2291f88bb942bc1cc70b0f7`. The [original YOLOX license](assets/YOLOX-LICENSE.txt) accompanies the Windows builds.
+## 💬 Help shape ImageTwin
+
+Found a bug or have an idea? [Open an issue](https://github.com/DeepKnowledge1/ImageTwin/issues). Include your Windows version, scan mode and steps to reproduce the problem. Avoid sharing private photos or sensitive paths.
+
+<div align="center">
+
+**Find the twins. Keep the best.**
+
+[Download](https://github.com/DeepKnowledge1/ImageTwin/releases) · [Report an issue](https://github.com/DeepKnowledge1/ImageTwin/issues) · [Source code](https://github.com/DeepKnowledge1/ImageTwin)
+
+If ImageTwin helps you, consider giving the project a ⭐ on GitHub.
+
+</div>
