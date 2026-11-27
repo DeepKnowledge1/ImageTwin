@@ -11,7 +11,13 @@ pub(crate) struct Signature {
 }
 
 pub fn open_image(path: &Path) -> image::ImageResult<DynamicImage> {
-    let mut reader = ImageReader::open(path)?.with_guessed_format()?;
+    decode(ImageReader::open(path)?)
+}
+
+fn decode(
+    reader: ImageReader<impl std::io::BufRead + std::io::Seek>,
+) -> image::ImageResult<DynamicImage> {
+    let mut reader = reader.with_guessed_format()?;
     let mut limits = Limits::default();
     limits.max_image_width = Some(12_000);
     limits.max_image_height = Some(12_000);
@@ -31,7 +37,18 @@ pub fn open_image(path: &Path) -> image::ImageResult<DynamicImage> {
 }
 
 pub(crate) fn signature(path: &Path) -> Option<Signature> {
-    let image = open_image(path).ok()?;
+    signature_for_image(open_image(path).ok()?)
+}
+
+pub(crate) fn signature_from_bytes(path: &Path, bytes: &[u8]) -> Option<Signature> {
+    let mut reader = ImageReader::new(std::io::Cursor::new(bytes));
+    if let Ok(format) = image::ImageFormat::from_path(path) {
+        reader.set_format(format);
+    }
+    signature_for_image(decode(reader).ok()?)
+}
+
+fn signature_for_image(image: DynamicImage) -> Option<Signature> {
     let small = image.resize_exact(32, 32, FilterType::Triangle).to_luma8();
     static COSINE: OnceLock<[[f32; 32]; 8]> = OnceLock::new();
     let cosine = COSINE.get_or_init(|| {

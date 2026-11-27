@@ -141,7 +141,8 @@ mod windows_scan {
             return Ok(None);
         }
 
-        // Allow link tracking, but avoid recursive searches, prompts, and saving changes.
+        // Resolve in memory. SLR_UPDATE can write a moved target back to the .lnk,
+        // so the scan omits it and never calls IPersistFile::Save.
         let flags = (SLR_NO_UI.0 | SLR_NOSEARCH.0) as u32 | (500 << 16);
         let resolved = if unsafe { link.Resolve(None, flags) }.is_ok() {
             reported_target(&link, path, 0).ok().flatten()
@@ -346,7 +347,7 @@ mod windows_scan {
             let root = dir.path();
             let _apartment = ComApartment::initialize().unwrap();
             for (name, target) in [
-                ("live.LNK", "photo.PNG"),
+                ("live.LNK", "犬-é.PNG"),
                 ("broken.lnk", "removed.jpg"),
                 ("other.lnk", "notes.txt"),
             ] {
@@ -359,6 +360,7 @@ mod windows_scan {
             }
             let broken_link = root.join("broken.lnk");
             let before_scan = fs::read(&broken_link).unwrap();
+            let before_live = fs::read(root.join("live.LNK")).unwrap();
             let report =
                 scan_image_shortcuts(&[root.to_owned(), root.to_owned()], &ScanControl::default())
                     .unwrap();
@@ -368,8 +370,13 @@ mod windows_scan {
             assert_eq!(report.groups.len(), 2);
             let live = root.join("live.LNK").canonicalize().unwrap();
             assert_eq!(fs::read(&broken_link).unwrap(), before_scan);
+            assert_eq!(fs::read(&live).unwrap(), before_live);
             let broken = broken_link.canonicalize().unwrap();
             assert_eq!(report.shortcuts[&live].status, TargetStatus::Present);
+            assert_eq!(
+                report.shortcuts[&live].path.canonicalize().unwrap(),
+                root.join("犬-é.PNG").canonicalize().unwrap()
+            );
             assert_eq!(report.shortcuts[&broken].status, TargetStatus::Missing);
             assert!(report
                 .groups
