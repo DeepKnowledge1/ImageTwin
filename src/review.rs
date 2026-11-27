@@ -157,6 +157,32 @@ fn recycle_with(
 }
 
 impl Report {
+    /// Build the batch and identify every duplicate group it would empty.
+    pub fn plan_removal(&self, selected: &HashSet<PathBuf>) -> (Vec<Item>, Vec<usize>) {
+        let mut paths = HashSet::new();
+        let items = self
+            .groups
+            .iter()
+            .flat_map(|group| &group.items)
+            .filter(|item| {
+                item.snapshot.is_some()
+                    && selected.contains(&item.path)
+                    && paths.insert(item.path.clone())
+            })
+            .cloned()
+            .collect();
+        let emptied = self
+            .groups
+            .iter()
+            .enumerate()
+            .filter(|(_, group)| {
+                group.items.len() >= 2 && group.items.iter().all(|item| paths.contains(&item.path))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        (items, emptied)
+    }
+
     pub fn remove_moved(&mut self, moved: &HashSet<PathBuf>) {
         for group in &mut self.groups {
             let previous = group.items[group.recommended].path.clone();
@@ -202,6 +228,29 @@ mod tests {
             Some(&root.join("review.sqlite")),
             &ScanControl::default(),
         )
+    }
+
+    #[test]
+    fn planned_batch_checks_overlapping_groups_and_only_eligible_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut report = fixtures(dir.path());
+        let items = report.groups[0].items.clone();
+        let mut selected = HashSet::from([items[0].path.clone(), items[1].path.clone()]);
+        report.groups[1].items.truncate(2);
+        let (batch, emptied) = report.plan_removal(&selected);
+        assert_eq!(batch.len(), 2);
+        assert_eq!(emptied, vec![1]);
+
+        selected.insert(items[2].path.clone());
+        let (batch, emptied) = report.plan_removal(&selected);
+        assert_eq!(batch.len(), 3);
+        assert_eq!(emptied, vec![0, 1]);
+
+        report.groups[0].items[1].snapshot = None;
+        report.groups[1].items[1].snapshot = None;
+        let (batch, emptied) = report.plan_removal(&selected);
+        assert_eq!(batch.len(), 2);
+        assert!(emptied.is_empty());
     }
 
     #[test]

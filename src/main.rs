@@ -93,7 +93,14 @@ impl GroupFilter {
 struct Confirmation {
     items: Vec<Item>,
     emptied_groups: Vec<String>,
+    allow_empty_groups: bool,
     focus_cancel: bool,
+}
+
+impl Confirmation {
+    fn can_recycle(&self) -> bool {
+        !self.items.is_empty() && (self.emptied_groups.is_empty() || self.allow_empty_groups)
+    }
 }
 
 #[derive(Default)]
@@ -1003,27 +1010,10 @@ impl App {
             })
             .inner;
         if action {
-            let mut seen = HashSet::new();
-            let items = report
-                .groups
-                .iter()
-                .flat_map(|group| &group.items)
-                .filter(|item| {
-                    item.snapshot.is_some()
-                        && self.checked.contains(&item.path)
-                        && seen.insert(item.path.clone())
-                })
-                .cloned()
-                .collect();
-            let emptied_groups = report
-                .groups
-                .iter()
-                .filter(|group| {
-                    group
-                        .items
-                        .iter()
-                        .all(|item| self.checked.contains(&item.path))
-                })
+            let (items, emptied_groups) = report.plan_removal(&self.checked);
+            let emptied_groups = emptied_groups
+                .into_iter()
+                .map(|index| &report.groups[index])
                 .map(|group| {
                     format!(
                         "Every copy selected in {} group · {}",
@@ -1035,6 +1025,7 @@ impl App {
             self.confirming = Some(Confirmation {
                 items,
                 emptied_groups,
+                allow_empty_groups: false,
                 focus_cancel: true,
             });
         }
@@ -1095,6 +1086,13 @@ impl App {
                             .on_hover_text(label);
                     }
                 });
+            if warning_count > 0 {
+                caption(ui, "Keep at least one copy in each affected group, or allow whole-group recycling below.");
+                ui.checkbox(
+                    &mut confirmation.allow_empty_groups,
+                    "Allow recycling every copy in these groups",
+                );
+            }
             ui.horizontal(|ui| {
                 let cancel_button = ui.button("Cancel");
                 if confirmation.focus_cancel {
@@ -1102,10 +1100,12 @@ impl App {
                     confirmation.focus_cancel = false;
                 }
                 cancel = cancel_button.clicked();
-                proceed = ui.add(destructive("Move to Recycle Bin")).clicked();
+                proceed = ui
+                    .add_enabled(confirmation.can_recycle(), destructive("Confirm recycling"))
+                    .clicked();
             });
         });
-        if proceed {
+        if proceed && confirmation.can_recycle() {
             let items = self.confirming.take().unwrap().items;
             self.removal = None;
             let (tx, rx) = mpsc::channel();

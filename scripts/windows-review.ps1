@@ -10,6 +10,9 @@ using System.Runtime.InteropServices;
 public static class ImageTwinSmoke {
     [StructLayout(LayoutKind.Sequential)]
     public struct Rect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window, int id);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll", SetLastError = true)] public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
@@ -129,17 +132,29 @@ if ($fixtureItem.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]:
 } else {
     Click-Control $fixtureItem
 }
-Start-Sleep -Milliseconds 300
-$selectFolder = Find-Control $dialog {
-    param($element)
-    $element.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and
-        $element.Current.Name -in @('Select Folder', 'Choose Folder') -and $element.Current.IsEnabled
-}
-$invoke = $null
-if ($selectFolder.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref] $invoke)) {
-    $invoke.Invoke()
+# The native file dialog uses IDOK for its accept action. Its UIA label
+# varies by Windows version and can be exposed outside the selected view.
+$dialogHandle = [IntPtr] $dialog.Current.NativeWindowHandle
+$accept = [ImageTwinSmoke]::GetDlgItem($dialogHandle, 1)
+if ($accept -ne [IntPtr]::Zero -and [ImageTwinSmoke]::IsWindowEnabled($accept)) {
+    # WM_COMMAND with BN_CLICKED and the IDOK control handle.
+    if (![ImageTwinSmoke]::PostMessage($dialogHandle, 0x0111, [IntPtr] 1, $accept)) {
+        throw 'Could not invoke the native folder picker accept action.'
+    }
 } else {
-    Click-Control $selectFolder
+    $selectFolder = Find-Control $dialog {
+        param($element)
+        $element.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and
+            ($element.Current.AutomationId -eq '1' -or
+                $element.Current.Name -in @('Select Folder', 'Choose Folder', 'Open')) -and
+            $element.Current.IsEnabled
+    }
+    $invoke = $null
+    if ($selectFolder.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref] $invoke)) {
+        $invoke.Invoke()
+    } else {
+        Click-Control $selectFolder
+    }
 }
 Find-Control $root { param($element) $element.Current.Name -like '*ImageTwin-review-fixture*' } | Out-Null
 Write-Host 'The selected folder is visible in ImageTwin.'
@@ -170,20 +185,23 @@ Write-Host 'Native folder selection, scan, comparison, resizing and path copy ve
 Click-Control (Find-AppButton 'Select all in group')
 Click-Control (Find-AppButton 'Move to Recycle Bin')
 Find-Control $root { param($element) $element.Current.Name -like 'All remaining copies selected*' } | Out-Null
+Find-AppButton 'Confirm recycling' $false | Out-Null
 Save-Window (Join-Path $destination 'ImageTwin-confirmation.png')
+Click-Control (Find-AppControl 'Allow recycling every copy in these groups')
+Find-AppButton 'Confirm recycling' | Out-Null
+Click-Control (Find-AppButton 'Cancel')
+Click-Control (Find-AppButton 'Move to Recycle Bin')
+Find-AppButton 'Confirm recycling' $false | Out-Null
 Click-Control (Find-AppButton 'Cancel')
 Click-Control (Find-AppButton 'Clear group selection')
 Click-Control (Find-AppControl 'Select photo-copy.png for removal')
 Click-Control (Find-AppButton 'Move to Recycle Bin')
 Find-AppControl 'Move 1 file to the Recycle Bin?' | Out-Null
-# The confirmation button is the last action with this name in the modal tree.
-$buttons = $root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
-    Where-Object { $_.Current.Name -eq 'Move to Recycle Bin' -and $_.Current.IsEnabled }
-Click-Control ($buttons | Select-Object -Last 1)
+Click-Control (Find-AppButton 'Confirm recycling')
 Find-AppControl 'No duplicates found' | Out-Null
 if ((Test-Path (Join-Path $fixture 'photo-copy.png')) -or !(Test-Path (Join-Path $fixture 'photo.png'))) {
     throw 'Review did not recycle only the selected disposable copy.'
 }
 Click-Control (Find-AppButton 'Start scan')
 Find-AppControl 'No duplicates found' | Out-Null
-Write-Host 'Whole-group confirmation, dismissal, one-copy recycling and zero-match rescan verified.'
+Write-Host 'Keep-one safeguard, per-batch override, one-copy recycling and zero-match rescan verified.'
