@@ -86,16 +86,24 @@ Copy-Item (Join-Path $fixture 'photo.png') (Join-Path $fixture 'photo-copy.png')
 
 $root = [Windows.Automation.AutomationElement]::FromHandle($window)
 Click-Control (Find-Control $root { param($element) $element.Current.Name -eq 'Add folders' })
-Start-Sleep -Milliseconds 950
-$shell.SendKeys('%d')
-Start-Sleep -Milliseconds 200
-$shell.SendKeys($fixture)
-$shell.SendKeys('{ENTER}')
 $desktop = [Windows.Automation.AutomationElement]::RootElement
-Click-Control (Find-Control $desktop {
+$dialog = Find-Control $desktop {
     param($element)
-    $element.Current.ProcessId -eq $App.Id -and $element.Current.Name -in @('Select Folder', 'Choose Folder')
-})
+    $element.Current.ProcessId -eq $App.Id -and $element.Current.ClassName -eq '#32770'
+}
+$folderField = Find-Control $dialog {
+    param($element)
+    $element.Current.ControlType -eq [Windows.Automation.ControlType]::Edit -and (
+        $element.Current.AutomationId -eq '1001' -or $element.Current.Name -like 'Folder*'
+    )
+}
+$folderField.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($fixture)
+$selectFolder = Find-Control $dialog {
+    param($element)
+    $element.Current.Name -in @('Select Folder', 'Choose Folder')
+}
+$selectFolder.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+Find-Control $root { param($element) $element.Current.Name -like '*ImageTwin-review-fixture*' } | Out-Null
 Click-Control (Find-Control $root { param($element) $element.Current.Name -eq 'Start scan' -and $element.Current.IsEnabled })
 Click-Control (Find-Control $root { param($element) $element.Current.Name -like 'Exact duplicates*2 copies*' })
 Find-Control $root { param($element) $element.Current.Name -eq 'Copy full path' } | Out-Null
