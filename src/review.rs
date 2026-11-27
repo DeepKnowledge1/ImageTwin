@@ -467,6 +467,29 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn leaf_path_can_change_before_the_shell_handoff() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = fixtures(dir.path());
+        let item = &report.groups[0].items[0];
+        let original = dir.path().join("moved-original.bmp");
+        let inert_replacement = b"disposable replacement";
+        let result = recycle_with(std::slice::from_ref(item), None, |path| {
+            fs::rename(path, &original).unwrap();
+            fs::write(path, inert_replacement).unwrap();
+            assert_eq!(fs::read(path).unwrap(), inert_replacement);
+            assert_eq!(
+                crate::hash(&original).unwrap(),
+                item.snapshot.as_ref().unwrap().digest()
+            );
+            Err("Stopped at the mock recycler".into())
+        });
+        assert!(result.moved.is_empty());
+        assert_eq!(result.failed[0].1, "Stopped at the mock recycler");
+        assert_eq!(fs::read(&item.path).unwrap(), inert_replacement);
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn recycling_refuses_junction_and_network_paths() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("source");
