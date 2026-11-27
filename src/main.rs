@@ -453,6 +453,20 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "ImageTwin",
         eframe::NativeOptions {
+            #[cfg(windows)]
+            renderer: eframe::Renderer::Wgpu,
+            #[cfg(windows)]
+            wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
+                wgpu_setup: eframe::egui_wgpu::WgpuSetupCreateNew {
+                    instance_descriptor: wgpu::InstanceDescriptor {
+                        backends: wgpu::Backends::DX12,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            },
             viewport: egui::ViewportBuilder::default()
                 .with_inner_size([1100.0, 720.0])
                 .with_min_inner_size([700.0, 480.0]),

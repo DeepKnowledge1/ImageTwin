@@ -4,14 +4,14 @@ ImageTwin scans local folders for byte-identical images and visually similar cop
 
 ## Build and test
 
-Install stable Rust and the Visual Studio C++ build tools on Windows. Run:
+Install stable Rust and the Visual Studio C++ build tools on Windows. The Windows desktop uses Direct3D 12. Run:
 
 ```powershell
 cargo test --locked --all-targets
 cargo run --locked --release
 ```
 
-The Windows workflow runs formatting checks and tests, compiles the desktop executable, runs a cold and warm scan on a generated corpus, builds and smoke-tests the x64 MSI, and tests a Recycle Bin round trip. The executable and MSI are uploaded as run artifacts after those steps succeed. Manually dispatched runs can benchmark all four corpus sizes. Publishing is opt-in on an existing tag matching the package version and requires full validation.
+The Windows workflow runs formatting checks and tests, compiles the desktop executable, runs a cold and warm scan on a generated corpus, builds the x64 MSI and tests install, desktop startup and uninstall, and tests a Recycle Bin round trip. The executable and MSI are uploaded as run artifacts after those steps succeed. Manually dispatched runs can benchmark all four corpus sizes. Publishing is opt-in on an existing tag matching the package version and requires full validation.
 
 ## How scanning works
 

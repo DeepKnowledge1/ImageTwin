@@ -63,7 +63,7 @@ jobs:
           Copy-Item target/release/imagetwin.exe dist/imagetwin.exe
           & ./wix-tools/wix.exe build installer/ImageTwin.wxs -arch x64 -d "Executable=dist/imagetwin.exe" -d "ProductVersion=$version" -o dist/ImageTwin-x64.msi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Smoke test MSI
+      - name: Install, open and uninstall ImageTwin
         run: |
           $msi = (Resolve-Path dist/ImageTwin-x64.msi).Path
           $app = Join-Path $env:ProgramFiles 'ImageTwin\imagetwin.exe'
@@ -72,6 +72,29 @@ jobs:
           try {
             if ((Get-FileHash $app).Hash -ne (Get-FileHash dist/imagetwin.exe).Hash) {
               throw 'Installed executable differs from the build'
+            }
+            $process = Start-Process -FilePath $app -PassThru -RedirectStandardError imagetwin-stderr.log
+            try {
+              $deadline = [DateTime]::UtcNow.AddSeconds(25)
+              do {
+                Start-Sleep -Milliseconds 250
+                $process.Refresh()
+                if ($process.HasExited) {
+                  Get-Content imagetwin-stderr.log
+                  throw "ImageTwin exited before opening a window ($($process.ExitCode))"
+                }
+                $title = $process.MainWindowTitle
+                if ($title -eq 'ImageTwin') { break }
+              } while ([DateTime]::UtcNow -lt $deadline)
+              if ($title -ne 'ImageTwin') {
+                Get-Content imagetwin-stderr.log
+                throw 'ImageTwin did not open its desktop window'
+              }
+            } finally {
+              if (!$process.HasExited) {
+                Stop-Process -Id $process.Id
+                $process.WaitForExit()
+              }
             }
           } finally {
             $uninstall = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /norestart" -Wait -PassThru
