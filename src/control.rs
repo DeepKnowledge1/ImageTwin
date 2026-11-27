@@ -17,9 +17,25 @@ pub struct ScanControl {
     changed: Condvar,
     pub completed: AtomicUsize,
     pub total: AtomicUsize,
+    pub scanned: AtomicUsize,
+    pub skipped: AtomicUsize,
+    phase: AtomicUsize,
 }
 
 impl ScanControl {
+    pub fn phase(&self) -> &'static str {
+        match self.phase.load(Ordering::Relaxed) {
+            1 => "Finding exact duplicates",
+            2 => "Comparing visual signatures",
+            3 => "Preparing comparison",
+            _ => "Discovering images",
+        }
+    }
+
+    pub(crate) fn set_phase(&self, phase: usize) {
+        self.phase.store(phase, Ordering::Relaxed);
+    }
+
     pub fn toggle_pause(&self) {
         let mut state = self.state.lock().unwrap();
         *state = match *state {
