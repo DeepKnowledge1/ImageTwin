@@ -70,7 +70,8 @@ function Click-Control($Node) {
 
 $destination = Join-Path (Get-Location) 'dist'
 Save-Window (Join-Path $destination 'ImageTwin-startup.png')
-$fixture = Join-Path $env:RUNNER_TEMP 'ImageTwin-review-fixture'
+$fixtureParent = Join-Path $env:RUNNER_TEMP 'ImageTwin-ui-fixtures'
+$fixture = Join-Path $fixtureParent 'ImageTwin-review-fixture'
 New-Item -ItemType Directory -Path $fixture -Force | Out-Null
 $bitmap = [Drawing.Bitmap]::new(480, 320)
 $graphics = [Drawing.Graphics]::FromImage($bitmap)
@@ -91,13 +92,18 @@ $dialog = Find-Control $desktop {
     param($element)
     $element.Current.ProcessId -eq $App.Id -and $element.Current.ClassName -eq '#32770'
 }
-$folderField = Find-Control $dialog {
+# Multi-folder selection needs a selected folder item in the dialog.
+$shell.AppActivate($App.Id) | Out-Null
+$shell.SendKeys('%d')
+Start-Sleep -Milliseconds 250
+Set-Clipboard -Value $fixtureParent
+$shell.SendKeys('^v')
+$shell.SendKeys('{ENTER}')
+$fixtureItem = Find-Control $dialog {
     param($element)
-    $element.Current.ControlType -eq [Windows.Automation.ControlType]::Edit -and (
-        $element.Current.AutomationId -eq '1001' -or $element.Current.Name -like 'Folder*'
-    )
+    $element.Current.Name -eq 'ImageTwin-review-fixture'
 }
-$folderField.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($fixture)
+Click-Control $fixtureItem
 $selectFolder = Find-Control $dialog {
     param($element)
     $element.Current.Name -in @('Select Folder', 'Choose Folder')
