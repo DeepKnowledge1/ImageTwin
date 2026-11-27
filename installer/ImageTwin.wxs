@@ -4,24 +4,19 @@
            UpgradeCode="1FB72A31-5307-4DC5-A9E5-1289F5DDF5B1">
     <MajorUpgrade DowngradeErrorMessage="A newer version of ImageTwin is already installed." />
     <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="ProgramMenuFolder" />
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="ImageTwin">
         <Component Id="ImageTwinExecutable" Guid="*">
-          <File Id="ImageTwinExe" Source="$(var.Executable)" KeyPath="yes" />
+          <File Id="ImageTwinExe" Source="$(var.Executable)" KeyPath="yes">
+            <Shortcut Id="StartMenuImageTwin" Name="ImageTwin" Advertise="yes"
+                      Directory="ProgramMenuFolder" WorkingDirectory="INSTALLFOLDER" />
+          </File>
         </Component>
       </Directory>
     </StandardDirectory>
-    <StandardDirectory Id="ProgramMenuFolder">
-      <Component Id="ImageTwinShortcut" Guid="2FFD5B10-4F48-48EA-B5F4-95DE14034E3D">
-        <Shortcut Id="StartMenuImageTwin" Name="ImageTwin" Target="[#ImageTwinExe]"
-                  WorkingDirectory="INSTALLFOLDER" />
-        <RegistryValue Root="HKLM" Key="Software\Deep Knowledge Space\ImageTwin"
-                       Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
-      </Component>
-    </StandardDirectory>
     <Feature Id="Main" Title="ImageTwin" Level="1">
       <ComponentRef Id="ImageTwinExecutable" />
-      <ComponentRef Id="ImageTwinShortcut" />
     </Feature>
   </Package>
 </Wix>
