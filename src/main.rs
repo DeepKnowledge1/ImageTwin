@@ -1,137 +1,153 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use eframe::egui::{self, Color32, RichText};
-use imagetwin::{hash, open_image, scan_with_control, Group, Report, ScanControl};
+use imagetwin::{
+    open_image, recycle_items, scan_for_review, Exclusions, Item, Removal, Report, ScanControl,
+};
 use std::{
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc,
-    },
-    time::{Duration, Instant},
+    sync::{atomic::Ordering, mpsc, Arc},
+    time::Duration,
 };
 
-type Previews = [Option<egui::ColorImage>; 2];
+const ACCENT: Color32 = Color32::from_rgb(34, 84, 186);
+type Preview = (PathBuf, Option<egui::ColorImage>);
 
-#[derive(Default)]
-struct App {
-    roots: Vec<PathBuf>,
-    visual: bool,
-    threshold: u32,
-    report: Option<Report>,
-    scan: Option<mpsc::Receiver<Report>>,
-    control: Arc<ScanControl>,
-    started: Option<Instant>,
-    preview: Option<mpsc::Receiver<Previews>>,
-    preview_busy: Arc<AtomicBool>,
-    textures: Option<[Option<egui::TextureHandle>; 2]>,
-    selected: Option<(usize, usize)>,
-    recycle: Option<mpsc::Receiver<Result<(), String>>>,
-    status: String,
-    confirm: bool,
-}
-
-fn cache_path() -> Option<PathBuf> {
+fn data_dir() -> Option<PathBuf> {
     let directory = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from))
         .or_else(|| std::env::var_os("HOME").map(|path| PathBuf::from(path).join(".cache")))?
         .join("ImageTwin");
     std::fs::create_dir_all(&directory).ok()?;
-    Some(directory.join("images.sqlite3"))
+    Some(directory)
 }
 
-fn thumbnail(path: &Path) -> Option<egui::ColorImage> {
-    let image = open_image(path).ok()?.thumbnail(480, 330).to_rgba8();
-    Some(egui::ColorImage::from_rgba_unmultiplied(
-        [image.width() as usize, image.height() as usize],
-        image.as_raw(),
-    ))
+fn cache_path() -> Option<PathBuf> {
+    Some(data_dir()?.join("images.sqlite3"))
 }
 
-fn recycle_verified(keeper: &Path, candidate: &Path) -> Result<(), String> {
-    let ordinary_file = |path: &Path| {
-        std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_file())
+fn settings_path() -> Option<PathBuf> {
+    Some(data_dir()?.join("scan-options.json"))
+}
+
+fn read_settings() -> Exclusions {
+    let Some(bytes) = settings_path().and_then(|path| std::fs::read(path).ok()) else {
+        return Exclusions::default();
     };
-    if !ordinary_file(keeper) || !ordinary_file(candidate) {
-        return Err("The two paths must still refer to regular files.".into());
+    let mut settings: Exclusions = serde_json::from_slice(&bytes).unwrap_or_default();
+    settings.threshold = settings.threshold.clamp(1, 4096);
+    settings
+}
+
+fn save_settings(settings: Exclusions) -> std::io::Result<()> {
+    let path =
+        settings_path().ok_or_else(|| std::io::Error::other("Settings folder unavailable"))?;
+    let temporary = path.with_extension("tmp");
+    std::fs::write(&temporary, serde_json::to_vec(&settings)?)?;
+    std::fs::rename(temporary, path)
+}
+
+fn display_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{unc}");
     }
-    if same_file::is_same_file(keeper, candidate).map_err(|error| error.to_string())? {
-        return Err("These paths point to the same underlying file.".into());
+    text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned()
+}
+
+fn size_label(bytes: u64) -> String {
+    for (unit, divisor) in [("GiB", 1 << 30), ("MiB", 1 << 20), ("KiB", 1 << 10)] {
+        if bytes >= divisor {
+            return format!("{:.1} {unit}", bytes as f64 / divisor as f64);
+        }
     }
-    match (hash(keeper), hash(candidate)) {
-        (Ok(a), Ok(b)) if a == b => trash::delete(candidate).map_err(|error| error.to_string()),
-        _ => Err("The two files no longer match or could not be verified.".into()),
-    }
+    format!("{bytes} B")
+}
+
+fn primary(label: &str) -> egui::Button<'_> {
+    egui::Button::new(RichText::new(label).color(Color32::WHITE).strong())
+        .fill(ACCENT)
+        .min_size(egui::vec2(124.0, 36.0))
+}
+
+#[derive(Default)]
+struct App {
+    roots: Vec<PathBuf>,
+    visual: bool,
+    exclusions: Exclusions,
+    report: Option<Report>,
+    scan: Option<mpsc::Receiver<Report>>,
+    control: Arc<ScanControl>,
+    group: Option<usize>,
+    comparison: usize,
+    checked: HashSet<PathBuf>,
+    confirming: Option<Vec<Item>>,
+    recycle: Option<mpsc::Receiver<Removal>>,
+    removal: Option<Removal>,
+    status: String,
+    thumbnails: HashMap<PathBuf, Option<egui::TextureHandle>>,
+    texture_order: VecDeque<PathBuf>,
+    requests: Vec<PathBuf>,
+    previews: Option<mpsc::Receiver<Preview>>,
+    mark: Option<egui::TextureHandle>,
 }
 
 impl App {
-    fn select(&mut self, selection: Option<(usize, usize)>) {
-        self.selected = selection;
-        self.preview = None;
-        self.textures = None;
-        self.confirm = false;
+    fn locked(&self) -> bool {
+        self.scan.is_some() || self.recycle.is_some() || self.confirming.is_some()
+    }
+
+    fn add_roots(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        for path in paths {
+            if path.is_dir() {
+                if let Ok(path) = path.canonicalize() {
+                    if !self.roots.contains(&path) {
+                        self.roots.push(path);
+                    }
+                }
+            }
+        }
+    }
+
+    fn pick_folders(&mut self) {
+        if let Some(paths) = rfd::FileDialog::new().pick_folders() {
+            self.add_roots(paths);
+        }
     }
 
     fn start_scan(&mut self) {
         let roots = self.roots.clone();
         let visual = self.visual;
-        let threshold = self.threshold;
+        let exclusions = self.exclusions;
         self.control = Arc::new(ScanControl::default());
-        self.started = Some(Instant::now());
-        self.report = None;
-        self.status.clear();
-        self.select(None);
-
         let control = self.control.clone();
-        let (sender, receiver) = mpsc::channel();
-        self.scan = Some(receiver);
+        self.report = None;
+        self.group = None;
+        self.checked.clear();
+        self.thumbnails.clear();
+        self.texture_order.clear();
+        self.previews = None;
+        self.removal = None;
+        self.status.clear();
+        let (tx, rx) = mpsc::channel();
+        self.scan = Some(rx);
         std::thread::spawn(move || {
-            let cache = visual.then(cache_path).flatten();
-            let _ = sender.send(scan_with_control(
+            let _ = tx.send(scan_for_review(
                 &roots,
                 visual,
-                threshold,
-                cache.as_deref(),
+                4,
+                exclusions,
+                cache_path().as_deref(),
                 &control,
             ));
         });
     }
 
-    fn start_preview(&mut self, ctx: &egui::Context, paths: [PathBuf; 2]) {
-        if self.preview_busy.swap(true, Ordering::AcqRel) {
-            ctx.request_repaint_after(Duration::from_millis(50));
-            return;
-        }
-        let (sender, receiver) = mpsc::channel();
-        self.preview = Some(receiver);
-        let busy = self.preview_busy.clone();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let images = if paths[0] == paths[1] {
-                let image = thumbnail(&paths[0]);
-                [image.clone(), image]
-            } else {
-                paths.each_ref().map(|path| thumbnail(path))
-            };
-            let _ = sender.send(images);
-            busy.store(false, Ordering::Release);
-            ctx.request_repaint();
-        });
-    }
-
-    fn start_recycle(&mut self, keeper: PathBuf, candidate: PathBuf) {
-        self.confirm = false;
-        let (sender, receiver) = mpsc::channel();
-        self.recycle = Some(receiver);
-        std::thread::spawn(move || {
-            let _ = sender.send(recycle_verified(&keeper, &candidate));
-        });
-    }
-
     fn poll_workers(&mut self, ctx: &egui::Context) {
-        if let Some(receiver) = &self.scan {
-            match receiver.try_recv() {
+        if let Some(scan) = &self.scan {
+            match scan.try_recv() {
                 Ok(report) => {
                     self.report = Some(report);
                     self.scan = None;
@@ -141,315 +157,682 @@ impl App {
                     self.status = "The scan stopped unexpectedly.".into();
                 }
                 Err(mpsc::TryRecvError::Empty) => {
-                    ctx.request_repaint_after(Duration::from_millis(125))
+                    ctx.request_repaint_after(Duration::from_millis(100))
                 }
             }
         }
-        if let Some(receiver) = &self.preview {
-            match receiver.try_recv() {
-                Ok(images) => {
-                    self.preview = None;
-                    self.textures = Some(images.map(|image| {
-                        image.map(|image| ctx.load_texture("preview", image, Default::default()))
-                    }));
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.preview = None;
-                    self.preview_busy.store(false, Ordering::Release);
-                    self.textures = Some([None, None]);
-                }
-                Err(mpsc::TryRecvError::Empty) => {
-                    ctx.request_repaint_after(Duration::from_millis(125))
-                }
-            }
-        }
-        if let Some(receiver) = &self.recycle {
-            match receiver.try_recv() {
+        if let Some(recycle) = &self.recycle {
+            match recycle.try_recv() {
                 Ok(result) => {
+                    let old_path = self
+                        .group
+                        .and_then(|id| self.report.as_ref()?.groups.get(id))
+                        .and_then(|group| {
+                            group
+                                .items
+                                .iter()
+                                .find(|item| !result.moved.contains(&item.path))
+                        })
+                        .map(|item| item.path.clone());
+                    if let Some(report) = &mut self.report {
+                        report.remove_moved(&result.moved);
+                        self.group = old_path.and_then(|path| {
+                            report
+                                .groups
+                                .iter()
+                                .position(|group| group.items.iter().any(|item| item.path == path))
+                        });
+                        self.comparison = self.group.map_or(0, |id| {
+                            (report.groups[id].recommended + 1) % report.groups[id].items.len()
+                        });
+                    }
+                    self.checked.retain(|path| {
+                        !result.moved.contains(path)
+                            && self.report.as_ref().is_some_and(|report| {
+                                report
+                                    .groups
+                                    .iter()
+                                    .any(|group| group.items.iter().any(|item| &item.path == path))
+                            })
+                    });
                     self.recycle = None;
-                    self.status = match result {
-                        Ok(()) => {
-                            self.report = None;
-                            self.select(None);
-                            "Moved to the Recycle Bin. To recover the file, open the Recycle Bin and choose Restore. Scan again to refresh the results.".into()
-                        }
-                        Err(error) => error,
-                    };
+                    self.removal = Some(result);
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.recycle = None;
-                    self.status = "The recycling operation stopped unexpectedly. Check the original folder and the Recycle Bin.".into();
+                    self.status = "Removal stopped unexpectedly. Check the original folders and the Recycle Bin.".into();
                 }
                 Err(mpsc::TryRecvError::Empty) => {
-                    ctx.request_repaint_after(Duration::from_millis(125))
+                    ctx.request_repaint_after(Duration::from_millis(100))
                 }
+            }
+        }
+        if let Some(previews) = &self.previews {
+            loop {
+                match previews.try_recv() {
+                    Ok((path, preview)) => {
+                        if self
+                            .thumbnails
+                            .insert(
+                                path.clone(),
+                                preview.map(|image| {
+                                    ctx.load_texture("image preview", image, Default::default())
+                                }),
+                            )
+                            .is_none()
+                        {
+                            self.texture_order.push_back(path);
+                        }
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.previews = None;
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                }
+            }
+        }
+        while self.texture_order.len() > 80 {
+            if let Some(path) = self.texture_order.pop_front() {
+                self.thumbnails.remove(&path);
             }
         }
     }
 
-    fn show_controls(&mut self, ui: &mut egui::Ui) {
-        ui.heading("ImageTwin");
-        ui.add_space(6.0);
-        let editable = self.scan.is_none() && self.recycle.is_none();
-        ui.add_enabled_ui(editable, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("Add folders").clicked() {
-                    if let Some(paths) = rfd::FileDialog::new().pick_folders() {
-                        self.roots.extend(
-                            paths
-                                .into_iter()
-                                .filter(|path| !self.roots.contains(path))
-                                .collect::<Vec<_>>(),
-                        );
-                    }
+    fn load_previews(&mut self, ctx: &egui::Context) {
+        if self.previews.is_some() {
+            self.requests.clear();
+            return;
+        }
+        let mut seen = HashSet::new();
+        let paths: Vec<_> = self
+            .requests
+            .drain(..)
+            .rev()
+            .filter(|path| !self.thumbnails.contains_key(path) && seen.insert(path.clone()))
+            .take(24)
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.previews = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            for path in paths {
+                let image = open_image(&path).ok().map(|image| {
+                    let image = image.thumbnail(560, 370).to_rgba8();
+                    egui::ColorImage::from_rgba_unmultiplied(
+                        [image.width() as usize, image.height() as usize],
+                        image.as_raw(),
+                    )
+                });
+                if tx.send((path, image)).is_err() {
+                    break;
                 }
+                ctx.request_repaint();
+            }
+            drop(tx);
+            ctx.request_repaint();
+        });
+    }
+
+    fn show_scan_options(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(&mut self.visual, "Include visually similar images");
+        let mut changed = ui
+            .checkbox(&mut self.exclusions.enabled, "Exclude icons and thumbnails")
+            .changed();
+        ui.add_enabled_ui(self.exclusions.enabled, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Minimum image size");
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut self.exclusions.threshold)
+                            .range(1..=4096)
+                            .suffix(" px"),
+                    )
+                    .changed();
+            });
+        });
+        ui.label(RichText::new(format!(
+            "Skips .ico files, known thumbnail caches, and images with both sides under {} px. Small original photos can also be skipped.",
+            self.exclusions.threshold
+        )).weak());
+        if changed {
+            self.status = save_settings(self.exclusions)
+                .err()
+                .map_or_else(String::new, |error| {
+                    format!("Could not save scan options: {error}")
+                });
+        }
+    }
+
+    fn show_folders(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Folders").strong());
+        let mut remove = None;
+        for (index, root) in self.roots.iter().enumerate() {
+            ui.push_id(index, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.small_button("Remove").clicked() {
+                        remove = Some(index);
+                    }
+                    let path = display_path(root);
+                    ui.add(egui::Label::new(&path).truncate())
+                        .on_hover_text(path);
+                });
+            });
+        }
+        if let Some(index) = remove {
+            self.roots.remove(index);
+        }
+    }
+
+    fn show_startup(&mut self, ui: &mut egui::Ui, dropping: bool) {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.add_space(28.0);
+            ui.vertical_centered(|ui| {
+                if let Some(mark) = &self.mark {
+                    ui.image((mark.id(), egui::vec2(64.0, 64.0)));
+                }
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new("Choose folders to find duplicate images")
+                        .size(28.0)
+                        .strong(),
+                );
+                ui.label(if dropping {
+                    "Drop folders to add them"
+                } else {
+                    "Drag folders here or browse to add them."
+                });
+                ui.add_space(14.0);
                 if ui
-                    .add_enabled(!self.roots.is_empty(), egui::Button::new("Clear"))
-                    .clicked()
+                    .add_enabled_ui(!self.locked(), |ui| {
+                        ui.add(if self.roots.is_empty() {
+                            primary("Add folders")
+                        } else {
+                            egui::Button::new("Add folders")
+                        })
+                        .clicked()
+                    })
+                    .inner
                 {
-                    self.roots.clear();
+                    self.pick_folders();
                 }
             });
-            ui.checkbox(&mut self.visual, "Find visual matches");
-            if self.visual {
-                ui.add(egui::Slider::new(&mut self.threshold, 0..=8).text("Hash distance"));
-            }
+            ui.add_space(22.0);
+            ui.horizontal(|ui| {
+                let offset = (ui.available_width() - 525.0).max(0.0) / 2.0;
+                ui.add_space(offset);
+                ui.vertical(|ui| {
+                    ui.set_max_width(525.0);
+                    ui.add_enabled_ui(!self.locked(), |ui| {
+                        self.show_folders(ui);
+                        ui.separator();
+                        self.show_scan_options(ui);
+                        ui.add_space(10.0);
+                        if ui
+                            .add_enabled(
+                                self.roots.iter().any(|root| root.is_dir()),
+                                primary("Start scan"),
+                            )
+                            .clicked()
+                        {
+                            self.start_scan();
+                        }
+                    });
+                    self.show_progress(ui);
+                });
+            });
+        });
+    }
+
+    fn show_progress(&mut self, ui: &mut egui::Ui) {
+        if self.scan.is_none() {
+            return;
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(if self.control.paused() {
+                "Paused"
+            } else {
+                self.control.phase()
+            });
+        });
+        let scanned = self.control.scanned.load(Ordering::Relaxed);
+        let skipped = self.control.skipped.load(Ordering::Relaxed);
+        ui.label(format!("{scanned} scanned · {skipped} skipped"));
+        let total = self.control.total.load(Ordering::Relaxed);
+        let done = self.control.completed.load(Ordering::Relaxed);
+        if total > 0 && self.control.phase() != "Preparing comparison" {
+            ui.add(egui::ProgressBar::new(done as f32 / total as f32));
+        }
+        ui.horizontal(|ui| {
             if ui
-                .add_enabled(
-                    !self.roots.is_empty(),
-                    egui::Button::new("Start scan").fill(Color32::from_rgb(40, 90, 160)),
-                )
+                .button(if self.control.paused() {
+                    "Resume"
+                } else {
+                    "Pause"
+                })
                 .clicked()
             {
-                self.start_scan();
+                self.control.toggle_pause();
+            }
+            if ui.button("Cancel scan").clicked() {
+                self.control.cancel();
             }
         });
-        if self.scan.is_some() {
-            ui.horizontal(|ui| {
-                if ui
-                    .button(if self.control.paused() {
-                        "Resume"
-                    } else {
-                        "Pause"
-                    })
-                    .clicked()
-                {
-                    self.control.toggle_pause();
-                }
-                if ui.button("Cancel").clicked() {
-                    self.control.cancel();
-                }
-            });
-            let total = self.control.total.load(Ordering::Relaxed);
-            let done = self.control.completed.load(Ordering::Relaxed);
-            if total == 0 {
-                ui.label(if self.control.paused() {
-                    "Paused"
-                } else {
-                    "Discovering images…"
-                });
-            } else {
-                let eta = self
-                    .started
-                    .filter(|_| done > 0 && !self.control.paused())
-                    .map_or_else(String::new, |start| {
-                        let seconds = start.elapsed().as_secs_f64()
-                            * total.saturating_sub(done) as f64
-                            / done as f64;
-                        format!(" · ~{seconds:.0}s")
-                    });
-                ui.add(
-                    egui::ProgressBar::new(done as f32 / total as f32)
-                        .text(format!("{done}/{total}{eta}")),
-                );
-            }
-        }
-        ui.add_space(8.0);
-        ui.separator();
-        egui::ScrollArea::vertical()
-            .id_salt("roots")
-            .max_height(90.0)
-            .show(ui, |ui| {
-                for root in &self.roots {
-                    ui.label(root.display().to_string());
-                }
-            });
     }
 
     fn show_groups(&mut self, ui: &mut egui::Ui) {
         let Some(report) = &self.report else { return };
-        ui.heading("Results");
+        ui.label(RichText::new("Duplicate groups").size(19.0).strong());
         ui.label(format!(
-            "{} groups · {} images",
+            "{} groups · {} scanned · {} skipped",
             report.groups.len(),
-            report.discovered
+            report.discovered,
+            report.skipped
         ));
-        ui.label(format!(
-            "{} errors · {} cached signatures",
-            report.errors, report.cache_hits
-        ));
+        if report.errors > 0 {
+            ui.label(format!("{} scan errors", report.errors));
+        }
         if report.cancelled {
             ui.label("Scan cancelled. Results are partial.");
         }
-        let mut selection = None;
+        ui.add_space(10.0);
         egui::ScrollArea::vertical().id_salt("groups").show_rows(
             ui,
-            24.0,
+            56.0,
             report.groups.len(),
             |ui, rows| {
                 for index in rows {
                     let group = &report.groups[index];
-                    let name = group.items[0]
-                        .path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy();
-                    let label = format!("{} · {} · {name}", group.kind, group.items.len());
-                    let selected = self.selected.is_some_and(|(group, _)| group == index);
-                    if ui
-                        .add_sized(
-                            [ui.available_width(), 24.0],
-                            egui::Button::new(label).selected(selected).truncate(),
-                        )
-                        .clicked()
-                    {
-                        selection = Some((index, 1));
-                    }
+                    let representative = &group.items[group.recommended];
+                    let savings = group
+                        .items
+                        .iter()
+                        .map(|item| item.bytes)
+                        .sum::<u64>()
+                        .saturating_sub(representative.bytes);
+                    let kind = if group.kind == "Exact" {
+                        "Exact duplicates"
+                    } else {
+                        "Visual matches"
+                    };
+                    ui.push_id(index, |ui| {
+                        ui.horizontal(|ui| {
+                            draw_thumbnail(
+                                ui,
+                                representative,
+                                &self.thumbnails,
+                                &mut self.requests,
+                                egui::vec2(52.0, 48.0),
+                            );
+                            let label = format!(
+                                "{kind} · {} copies\n≈ {} if one copy is kept",
+                                group.items.len(),
+                                size_label(savings)
+                            );
+                            if ui
+                                .add_sized(
+                                    [ui.available_width(), 52.0],
+                                    egui::Button::new(label).selected(self.group == Some(index)),
+                                )
+                                .clicked()
+                            {
+                                self.group = Some(index);
+                                self.comparison = (group.recommended + 1) % group.items.len();
+                            }
+                        });
+                    });
                 }
             },
         );
-        if selection.is_some() {
-            self.select(selection);
-        }
     }
 
-    fn show_review(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        if !self.status.is_empty() {
-            ui.label(&self.status);
-        }
+    fn show_review(&mut self, ui: &mut egui::Ui) {
         if self.recycle.is_some() {
-            ui.label("Verifying the files and moving the selected copy to the Recycle Bin…");
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Moving selected copies to the Recycle Bin…");
+            });
+        }
+        let Some(report) = &self.report else { return };
+        if report.groups.is_empty() {
+            ui.heading(if report.cancelled {
+                "Scan cancelled"
+            } else {
+                "No duplicates found"
+            });
             return;
         }
-        let Some((group_index, selected)) = self.selected else {
-            ui.heading("Review");
-            ui.label("Select a group to compare its images.");
+        let Some(index) = self.group else {
+            ui.heading("Select a group to compare");
             return;
         };
-        let report = self.report.as_ref().unwrap();
-        let group = &report.groups[group_index];
-        ui.heading(format!("{} · {} images", group.kind, group.items.len()));
-        let next = show_members(ui, group, selected);
-        let paths = [
-            group.items[0].path.clone(),
-            group.items[selected].path.clone(),
-        ];
-        let eligible = group.kind == "Exact" && selected != 0 && !report.cancelled;
-        if let Some(next) = next.filter(|&next| next != selected) {
-            self.select(Some((group_index, next)));
-            ctx.request_repaint();
-            return;
-        }
-        if self.preview.is_none() && self.textures.is_none() {
-            self.start_preview(ctx, paths.clone());
-        }
+        let group = &report.groups[index];
+        ui.heading(if group.kind == "Exact" {
+            "Exact duplicates"
+        } else {
+            "Visual matches"
+        });
+        let disabled = report.cancelled || self.locked();
+        ui.add_enabled_ui(!disabled, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Select all in group").clicked() {
+                    self.checked
+                        .extend(group.items.iter().map(|item| item.path.clone()));
+                }
+                if ui.button("Clear group selection").clicked() {
+                    for item in &group.items {
+                        self.checked.remove(&item.path);
+                    }
+                }
+            });
+        });
+        egui::ScrollArea::vertical()
+            .id_salt("members")
+            .max_height(146.0)
+            .show_rows(ui, 26.0, group.items.len(), |ui, rows| {
+                for id in rows {
+                    let item = &group.items[id];
+                    ui.push_id(id, |ui| {
+                        ui.horizontal(|ui| {
+                            let mut selected = self.checked.contains(&item.path);
+                            if ui
+                                .add_enabled(!disabled, egui::Checkbox::without_text(&mut selected))
+                                .on_hover_text("Select for removal")
+                                .changed()
+                            {
+                                if selected {
+                                    self.checked.insert(item.path.clone());
+                                } else {
+                                    self.checked.remove(&item.path);
+                                }
+                            }
+                            let name = item.path.file_name().unwrap_or_default().to_string_lossy();
+                            let name = if id == group.recommended {
+                                format!("{name} · Recommended keep")
+                            } else {
+                                name.into_owned()
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(name)
+                                        .selected(self.comparison == id)
+                                        .truncate(),
+                                )
+                                .on_hover_text(display_path(&item.path))
+                                .clicked()
+                            {
+                                self.comparison = id;
+                            }
+                        });
+                    });
+                }
+            });
+        ui.add_space(8.0);
         ui.columns(2, |columns| {
-            for (index, column) in columns.iter_mut().enumerate() {
+            for (column, id) in columns.iter_mut().zip([group.recommended, self.comparison]) {
+                let item = &group.items[id];
                 column.label(
-                    RichText::new(if index == 0 {
-                        "Reference image"
+                    RichText::new(if id == group.recommended {
+                        "Recommended keep"
                     } else {
-                        "Selected image"
+                        "Comparison"
                     })
                     .strong(),
                 );
-                column.label(
-                    paths[index]
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy(),
+                let width = column.available_width();
+                draw_thumbnail(
+                    column,
+                    item,
+                    &self.thumbnails,
+                    &mut self.requests,
+                    egui::vec2(width, (width * 0.65).clamp(110.0, 300.0)),
                 );
-                match &self.textures {
-                    Some(textures) => {
-                        if let Some(texture) = &textures[index] {
-                            column
-                                .add(egui::Image::new(texture).max_width(column.available_width()));
-                        } else {
-                            column.label("Preview unavailable");
-                        }
-                    }
-                    None => {
-                        column.spinner();
-                    }
+                let dimensions = item.dimensions.map_or_else(
+                    || "Dimensions unavailable".into(),
+                    |(w, h)| format!("{w} × {h} px"),
+                );
+                column.label(format!("{dimensions} · {}", size_label(item.bytes)));
+                let path = display_path(&item.path);
+                column
+                    .add(egui::Label::new(&path).truncate())
+                    .on_hover_text(&path);
+                if column.small_button("Copy full path").clicked() {
+                    column.ctx().copy_text(path);
                 }
             }
         });
-        if eligible {
-            ui.separator();
-            ui.checkbox(
-                &mut self.confirm,
-                "Confirm moving the selected exact copy to the Recycle Bin",
-            );
-            if ui
-                .add_enabled(self.confirm, egui::Button::new("Recycle selected copy"))
-                .clicked()
-            {
-                let [keeper, candidate] = paths;
-                self.start_recycle(keeper, candidate);
+        ui.separator();
+        if ui
+            .add_enabled(
+                !disabled && !self.checked.is_empty(),
+                primary("Move to Recycle Bin"),
+            )
+            .clicked()
+        {
+            let mut seen = HashSet::new();
+            let items = report
+                .groups
+                .iter()
+                .flat_map(|group| &group.items)
+                .filter(|item| self.checked.contains(&item.path) && seen.insert(item.path.clone()))
+                .cloned()
+                .collect();
+            self.confirming = Some(items);
+        }
+        if !self.checked.is_empty() {
+            ui.label(format!("{} selected", self.checked.len()));
+        }
+    }
+
+    fn confirm_removal(&mut self, ctx: &egui::Context) {
+        let Some(items) = &self.confirming else {
+            return;
+        };
+        let selected = &self.checked;
+        let mut proceed = false;
+        let mut cancel = false;
+        let modal = egui::Modal::new(egui::Id::new("confirm-removal")).show(ctx, |ui| {
+            ui.set_max_width(560.0);
+            ui.heading(format!("Move {} file(s) to the Recycle Bin?", items.len()));
+            let groups = self.report.iter().flat_map(|report| &report.groups);
+            egui::ScrollArea::vertical()
+                .id_salt("confirmation-files")
+                .max_height(260.0)
+                .show(ui, |ui| {
+                    for group in groups.filter(|group| {
+                        group.items.iter().all(|item| selected.contains(&item.path))
+                    }) {
+                        ui.label(
+                            RichText::new(format!(
+                                "Every copy selected in {} group · {}",
+                                group.kind.to_lowercase(),
+                                display_path(&group.items[group.recommended].path)
+                            ))
+                            .strong(),
+                        );
+                    }
+                    ui.separator();
+                    for item in items {
+                        ui.label(display_path(&item.path));
+                    }
+                });
+            ui.horizontal(|ui| {
+                cancel = ui.button("Cancel").clicked();
+                proceed = ui.add(primary("Move to Recycle Bin")).clicked();
+            });
+        });
+        if proceed {
+            let items = self.confirming.take().unwrap();
+            self.removal = None;
+            let (tx, rx) = mpsc::channel();
+            self.recycle = Some(rx);
+            std::thread::spawn(move || {
+                let _ = tx.send(recycle_items(&items, cache_path().as_deref()));
+            });
+        } else if cancel || modal.should_close() {
+            self.confirming = None;
+        }
+    }
+
+    fn show_status(&mut self, ui: &mut egui::Ui) {
+        if !self.status.is_empty() {
+            ui.label(&self.status);
+        }
+        if let Some(result) = &self.removal {
+            let dismiss = ui
+                .horizontal(|ui| {
+                    ui.label(format!(
+                        "{} moved to the Recycle Bin · {} failed",
+                        result.moved.len(),
+                        result.failed.len()
+                    ));
+                    ui.small_button("Dismiss").clicked()
+                })
+                .inner;
+            if dismiss {
+                self.removal = None;
             }
+        }
+        if let Some(result) = &self.removal {
+            if let Some(error) = &result.cache_error {
+                ui.label(format!("Could not update the image cache: {error}"));
+            }
+            egui::ScrollArea::vertical()
+                .id_salt("removal-failures")
+                .max_height(130.0)
+                .show(ui, |ui| {
+                    for (path, reason) in &result.failed {
+                        ui.label(format!("{} · {reason}", display_path(path)));
+                    }
+                });
         }
     }
 }
 
-fn show_members(ui: &mut egui::Ui, group: &Group, selected: usize) -> Option<usize> {
-    let mut next = None;
-    egui::ScrollArea::vertical()
-        .id_salt("members")
-        .max_height(135.0)
-        .show_rows(ui, 24.0, group.items.len(), |ui, rows| {
-            for index in rows {
-                let item = &group.items[index];
-                let keep = if index == group.recommended {
-                    "Keep · "
-                } else {
-                    ""
-                };
-                let label = format!("{keep}{} · {} bytes", item.path.display(), item.bytes);
-                if ui
-                    .add_sized(
-                        [ui.available_width(), 24.0],
-                        egui::Button::new(label)
-                            .selected(index == selected)
-                            .truncate(),
-                    )
-                    .clicked()
-                {
-                    next = Some(index);
-                }
+fn draw_thumbnail(
+    ui: &mut egui::Ui,
+    item: &Item,
+    thumbnails: &HashMap<PathBuf, Option<egui::TextureHandle>>,
+    requests: &mut Vec<PathBuf>,
+    size: egui::Vec2,
+) {
+    match thumbnails.get(&item.path) {
+        Some(Some(texture)) => {
+            ui.add(
+                egui::Image::new(texture)
+                    .fit_to_exact_size(size)
+                    .maintain_aspect_ratio(true),
+            );
+        }
+        loaded => {
+            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            ui.painter()
+                .rect_filled(rect, 5.0, ui.visuals().faint_bg_color);
+            if loaded.is_none() {
+                requests.push(item.path.clone());
+            } else if size.x > 100.0 {
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "Preview unavailable",
+                    egui::FontId::proportional(14.0),
+                    ui.visuals().weak_text_color(),
+                );
             }
-        });
-    next
+        }
+    }
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.poll_workers(ctx);
-        egui::SidePanel::left("sidebar")
-            .default_width(300.0)
-            .show(ctx, |ui| {
-                self.show_controls(ui);
-                ui.separator();
-                self.show_groups(ui);
-            });
-        egui::CentralPanel::default().show(ctx, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("review")
-                .show(ui, |ui| self.show_review(ui, ctx));
+        let (dropped, dropping) = ctx.input(|input| {
+            (
+                input
+                    .raw
+                    .dropped_files
+                    .iter()
+                    .filter_map(|file| file.path.clone())
+                    .collect::<Vec<_>>(),
+                !input.raw.hovered_files.is_empty(),
+            )
         });
+        if !self.locked() {
+            self.add_roots(dropped);
+        }
+
+        egui::TopBottomPanel::top("header").show(ctx, |ui| {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("ImageTwin").size(20.0).strong());
+                ui.separator();
+                ui.label("Add folders → Scan → Compare → Remove selected copies");
+            });
+            ui.add_space(6.0);
+        });
+
+        if self.report.is_some() {
+            egui::SidePanel::left("groups-panel")
+                .resizable(true)
+                .width_range(245.0..=440.0)
+                .default_width(300.0)
+                .show(ctx, |ui| {
+                    ui.add_enabled_ui(!self.locked(), |ui| {
+                        ui.horizontal(|ui| {
+                            if ui.button("Add folders").clicked() {
+                                self.pick_folders();
+                            }
+                            if ui
+                                .add_enabled(
+                                    self.roots.iter().any(|root| root.is_dir()),
+                                    egui::Button::new("Start scan"),
+                                )
+                                .clicked()
+                            {
+                                self.start_scan();
+                            }
+                        });
+                        ui.collapsing("Folders and scan options", |ui| {
+                            self.show_folders(ui);
+                            self.show_scan_options(ui);
+                        });
+                    });
+                    ui.separator();
+                    self.show_groups(ui);
+                });
+        }
+        egui::CentralPanel::default().show(ctx, |ui| {
+            self.show_status(ui);
+            if self.report.is_none() {
+                self.show_startup(ui, dropping);
+            } else {
+                egui::ScrollArea::vertical()
+                    .id_salt("comparison")
+                    .show(ui, |ui| self.show_review(ui));
+            }
+        });
+        self.confirm_removal(ctx);
+        self.load_previews(ctx);
     }
 }
 
+fn icon_image() -> egui::ColorImage {
+    let image = image::load_from_memory(include_bytes!("../assets/imagetwin.png"))
+        .expect("app icon")
+        .to_rgba8();
+    egui::ColorImage::from_rgba_unmultiplied(
+        [image.width() as usize, image.height() as usize],
+        image.as_raw(),
+    )
+}
+
 fn main() -> eframe::Result<()> {
+    let icon = icon_image();
     eframe::run_native(
         "ImageTwin",
         eframe::NativeOptions {
@@ -468,70 +851,34 @@ fn main() -> eframe::Result<()> {
                 ..Default::default()
             },
             viewport: egui::ViewportBuilder::default()
-                .with_inner_size([1100.0, 720.0])
-                .with_min_inner_size([700.0, 480.0]),
+                .with_inner_size([1150.0, 760.0])
+                .with_min_inner_size([720.0, 520.0])
+                .with_icon(egui::IconData {
+                    rgba: icon
+                        .pixels
+                        .iter()
+                        .flat_map(|pixel| pixel.to_array())
+                        .collect(),
+                    width: icon.size[0] as u32,
+                    height: icon.size[1] as u32,
+                }),
             ..Default::default()
         },
-        Box::new(|_| {
+        Box::new(|cc| {
+            let mut style = (*cc.egui_ctx.style()).clone();
+            style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+            style.spacing.button_padding = egui::vec2(9.0, 5.0);
+            style.visuals.selection.stroke.color = ACCENT;
+            style.visuals.widgets.active.fg_stroke.color = Color32::from_rgb(46, 123, 245);
+            cc.egui_ctx.set_style(style);
+            let mark = cc
+                .egui_ctx
+                .load_texture("ImageTwin", icon_image(), Default::default());
             Ok(Box::new(App {
-                threshold: 4,
+                exclusions: read_settings(),
+                mark: Some(mark),
                 ..Default::default()
             }))
         }),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn changed_candidate_is_never_recycled() {
-        let directory = tempfile::tempdir().unwrap();
-        let keeper = directory.path().join("keeper.png");
-        let candidate = directory.path().join("candidate.png");
-        std::fs::write(&keeper, b"copy").unwrap();
-        std::fs::write(&candidate, b"edit").unwrap();
-        assert!(recycle_verified(&keeper, &candidate).is_err());
-        assert_eq!(std::fs::read(candidate).unwrap(), b"edit");
-    }
-    #[test]
-    fn hard_link_is_never_recycled() {
-        let directory = tempfile::tempdir().unwrap();
-        let keeper = directory.path().join("keeper.png");
-        let candidate = directory.path().join("link.png");
-        std::fs::write(&keeper, b"copy").unwrap();
-        std::fs::hard_link(&keeper, &candidate).unwrap();
-        assert!(recycle_verified(&keeper, &candidate).is_err());
-        assert!(candidate.exists());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    #[ignore = "requires an interactive Windows user with a Recycle Bin"]
-    fn recycle_and_restore_test_file() {
-        let directory = tempfile::tempdir().unwrap();
-        let keeper = directory.path().join("keeper.png");
-        let candidate = directory.path().join("candidate.png");
-        std::fs::write(&keeper, b"imagetwin recycle test").unwrap();
-        std::fs::copy(&keeper, &candidate).unwrap();
-        recycle_verified(&keeper, &candidate).unwrap();
-        assert!(!candidate.exists());
-        let parent = directory.path().canonicalize().unwrap();
-        let removed = trash::os_limited::list()
-            .unwrap()
-            .into_iter()
-            .find(|item| {
-                let original = item.original_path();
-                original.file_name() == candidate.file_name()
-                    && original
-                        .parent()
-                        .and_then(|path| path.canonicalize().ok())
-                        .as_ref()
-                        == Some(&parent)
-            })
-            .expect("test file should be recoverable");
-        trash::os_limited::restore_all([removed]).unwrap();
-        assert_eq!(std::fs::read(candidate).unwrap(), b"imagetwin recycle test");
-    }
 }

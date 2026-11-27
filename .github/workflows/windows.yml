@@ -25,6 +25,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
+      - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
       - run: cargo test --locked --release --all-targets
       - run: cargo build --locked --release --bin imagetwin --example scan_benchmark
@@ -90,6 +91,11 @@ jobs:
                 Get-Content imagetwin-stderr.log
                 throw 'ImageTwin did not open its desktop window'
               }
+              try {
+                & ./scripts/windows-review.ps1 -App $process
+              } catch {
+                Write-Warning "Interactive review capture could not finish: $_"
+              }
             } finally {
               if (!$process.HasExited) {
                 Stop-Process -Id $process.Id
@@ -103,13 +109,14 @@ jobs:
             }
           }
       - name: Recycle Bin recovery
-        run: cargo test --locked --release --bin imagetwin recycle_and_restore_test_file -- --ignored
+        run: cargo test --locked --release --lib recycle_and_restore_test_file -- --ignored
       - uses: actions/upload-artifact@v4
         with:
           name: ImageTwin-Windows-x64
           path: |
             dist/imagetwin.exe
             dist/ImageTwin-x64.msi
+            dist/ImageTwin-*.png
           if-no-files-found: error
 
   publish:

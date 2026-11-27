@@ -1,0 +1,320 @@
+use crate::{cache::Cache, Item, Report};
+use std::{
+    collections::HashSet,
+    fs::{self, File, OpenOptions},
+    io::{self, Read},
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    identity: (u64, u64),
+    digest: [u8; 32],
+    modified: std::time::SystemTime,
+    created: Option<std::time::SystemTime>,
+}
+
+#[cfg(unix)]
+fn identity(file: &File) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let info = file.metadata()?;
+    Ok((info.dev(), info.ino()))
+}
+
+#[cfg(windows)]
+fn identity(file: &File) -> io::Result<(u64, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // The handle remains owned by file for the duration of this call.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((
+        u64::from(info.dwVolumeSerialNumber),
+        (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    ))
+}
+
+fn inspect(path: &Path, deny_writes: bool) -> io::Result<File> {
+    if !fs::symlink_metadata(path)?.file_type().is_file() {
+        return Err(io::Error::other("Path no longer refers to a regular file"));
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    if deny_writes {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Permit the shell to rename the file and deny new writable handles.
+        options.share_mode(1 | 4);
+    }
+    #[cfg(not(windows))]
+    let _ = deny_writes;
+    options.open(path)
+}
+
+impl Snapshot {
+    pub(crate) fn capture(path: &Path, bytes: u64, ready: &impl Fn() -> bool) -> io::Result<Self> {
+        let mut file = inspect(path, false)?;
+        Self::read(path, bytes, &mut file, ready)
+    }
+
+    fn read(
+        path: &Path,
+        bytes: u64,
+        file: &mut File,
+        ready: &impl Fn() -> bool,
+    ) -> io::Result<Self> {
+        let metadata = file.metadata()?;
+        if metadata.len() != bytes {
+            return Err(io::Error::other("File size changed since discovery"));
+        }
+        let initial = identity(file)?;
+        let modified = metadata.modified()?;
+        let mut hasher = blake3::Hasher::new();
+        let mut buffer = [0; 64 * 1024];
+        loop {
+            if !ready() {
+                return Err(io::Error::other("Scan cancelled"));
+            }
+            let count = file.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            hasher.update(&buffer[..count]);
+        }
+        let current = inspect(path, false)?;
+        let current_metadata = current.metadata()?;
+        if identity(&current)? != initial
+            || current_metadata.modified()? != modified
+            || current_metadata.len() != bytes
+        {
+            return Err(io::Error::other("File changed while being verified"));
+        }
+        Ok(Self {
+            identity: initial,
+            digest: *hasher.finalize().as_bytes(),
+            modified,
+            created: metadata.created().ok(),
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct Removal {
+    pub moved: HashSet<PathBuf>,
+    pub failed: Vec<(PathBuf, String)>,
+    pub cache_error: Option<String>,
+}
+
+pub fn recycle_items(items: &[Item], cache_path: Option<&Path>) -> Removal {
+    recycle_with(items, cache_path, |path| {
+        trash::delete(path).map_err(|error| error.to_string())
+    })
+}
+
+fn recycle_with(
+    items: &[Item],
+    cache_path: Option<&Path>,
+    move_file: impl Fn(&Path) -> Result<(), String>,
+) -> Removal {
+    let mut result = Removal::default();
+    for item in items {
+        let verified = (|| {
+            let expected = item.snapshot.as_ref().ok_or("Rescan to verify this file")?;
+            let mut file = inspect(&item.path, true).map_err(|error| error.to_string())?;
+            if identity(&file).map_err(|error| error.to_string())? != expected.identity {
+                return Err("File was replaced since the scan".into());
+            }
+            let current = Snapshot::read(&item.path, item.bytes, &mut file, &|| true)
+                .map_err(|error| error.to_string())?;
+            if &current != expected {
+                return Err("File changed since the scan".into());
+            }
+            move_file(&item.path)
+        })();
+        match verified {
+            Ok(()) => {
+                result.moved.insert(item.path.clone());
+            }
+            Err(reason) => result.failed.push((item.path.clone(), reason)),
+        }
+    }
+    if let Some(path) = cache_path.filter(|path| path.exists() && !result.moved.is_empty()) {
+        result.cache_error = Cache::open(path)
+            .and_then(|mut cache| cache.remove(&result.moved))
+            .err()
+            .map(|error| error.to_string());
+    }
+    result
+}
+
+impl Report {
+    pub fn remove_moved(&mut self, moved: &HashSet<PathBuf>) {
+        for group in &mut self.groups {
+            let previous = group.items[group.recommended].path.clone();
+            group.items.retain(|item| !moved.contains(&item.path));
+            group.recommended = group
+                .items
+                .iter()
+                .position(|item| item.path == previous)
+                .unwrap_or_else(|| {
+                    group
+                        .items
+                        .iter()
+                        .enumerate()
+                        .max_by_key(|(_, item)| {
+                            let area = item
+                                .dimensions
+                                .map_or(0, |(w, h)| u64::from(w) * u64::from(h));
+                            (area, item.bytes)
+                        })
+                        .map_or(0, |(index, _)| index)
+                });
+        }
+        self.groups.retain(|group| group.items.len() > 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{scan_for_review, Exclusions, ScanControl};
+
+    fn fixtures(root: &Path) -> Report {
+        for name in ["a.bmp", "b.bmp", "c.bmp"] {
+            image::RgbImage::from_pixel(16, 16, image::Rgb([26, 84, 190]))
+                .save(root.join(name))
+                .unwrap();
+        }
+        scan_for_review(
+            &[root.to_owned()],
+            true,
+            4,
+            Exclusions::default(),
+            Some(&root.join("review.sqlite")),
+            &ScanControl::default(),
+        )
+    }
+
+    #[test]
+    fn partial_removal_updates_overlapping_groups_and_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut report = fixtures(dir.path());
+        let removed = report.groups[0].items[0].clone();
+        let failed = report.groups[0].items[1].clone();
+        let cache = dir.path().join("review.sqlite");
+        let result = recycle_with(&[removed.clone(), failed.clone()], Some(&cache), |path| {
+            if path == removed.path {
+                Ok(())
+            } else {
+                Err("Recycle Bin unavailable".into())
+            }
+        });
+        assert!(result.cache_error.is_none());
+        assert_eq!(
+            result.failed,
+            vec![(failed.path.clone(), "Recycle Bin unavailable".into())]
+        );
+        assert!(failed.path.exists());
+        report.remove_moved(&result.moved);
+        assert_eq!(report.groups.len(), 2);
+        for group in &report.groups {
+            assert_eq!(group.items.len(), 2);
+            assert!(group.items.iter().any(|item| item.path == failed.path));
+            assert!(group.recommended < group.items.len());
+        }
+        let remaining = HashSet::from([failed.path]);
+        report.remove_moved(&remaining);
+        assert!(report.groups.is_empty());
+        let warm = scan_for_review(
+            &[dir.path().to_owned()],
+            true,
+            4,
+            Exclusions::default(),
+            Some(&cache),
+            &ScanControl::default(),
+        );
+        assert_eq!(warm.cache_hits, 2);
+    }
+
+    #[test]
+    fn replacement_is_never_recycled_even_with_identical_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = fixtures(dir.path());
+        let item = report.groups[0].items[0].clone();
+        fs::rename(&item.path, dir.path().join("original.bmp")).unwrap();
+        fs::copy(dir.path().join("original.bmp"), &item.path).unwrap();
+        let result = recycle_with(std::slice::from_ref(&item), None, |_| {
+            panic!("replacement reached recycler")
+        });
+        assert_eq!(result.failed.len(), 1);
+        assert!(item.path.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires an interactive Windows user with a Recycle Bin"]
+    fn recycle_and_restore_test_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut report = fixtures(dir.path());
+        let group = &report.groups[0];
+        let first = group.items[1].clone();
+        let blocking = OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&first.path)
+            .unwrap();
+        let failed = recycle_items(std::slice::from_ref(&first), None);
+        assert!(failed.moved.is_empty());
+        assert_eq!(failed.failed.len(), 1);
+        assert!(first.path.exists());
+        drop(blocking);
+        let single = recycle_items(std::slice::from_ref(&first), None);
+        assert_eq!(single.moved.len(), 1, "{:?}", single.failed);
+        assert!(!first.path.exists());
+        restore(&single.moved);
+        assert!(first.path.exists());
+
+        report = fixtures(dir.path());
+        let items = &report.groups[0].items;
+        let all = recycle_items(items, None);
+        assert_eq!(all.moved.len(), items.len(), "{:?}", all.failed);
+        assert!(items.iter().all(|item| !item.path.exists()));
+        restore(&all.moved);
+        assert!(items.iter().all(|item| crate::hash(&item.path).ok()
+            == item.snapshot.as_ref().map(|snapshot| snapshot.digest)));
+    }
+
+    #[cfg(windows)]
+    fn restore(paths: &HashSet<PathBuf>) {
+        let expected: HashSet<_> = paths
+            .iter()
+            .map(|path| {
+                (
+                    path.parent().unwrap().to_owned(),
+                    path.file_name().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        let entries = trash::os_limited::list()
+            .unwrap()
+            .into_iter()
+            .filter(|item| {
+                let original = item.original_path();
+                match (
+                    original.parent().and_then(|path| path.canonicalize().ok()),
+                    original.file_name(),
+                ) {
+                    (Some(parent), Some(name)) => expected.contains(&(parent, name.to_owned())),
+                    _ => false,
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(entries.len(), paths.len());
+        trash::os_limited::restore_all(entries).unwrap();
+    }
+}

@@ -129,3 +129,60 @@ fn resuming_a_paused_scan_finishes_with_results() {
         assert_eq!(report.discovered, 1);
     });
 }
+
+#[test]
+fn exclusion_boundaries_apply_to_exact_and_visual_scans() {
+    use imagetwin::{scan_for_review, Exclusions};
+    let dir = tempfile::tempdir().unwrap();
+    let root = [dir.path().to_path_buf()];
+    let cache = dir.path().join("review.sqlite");
+    for (name, w, h) in [("small", 127, 127), ("edge", 128, 127), ("wide", 300, 60)] {
+        let source = dir.path().join(format!("{name}-a.bmp"));
+        RgbImage::from_pixel(w, h, Rgb([22, 93, 175]))
+            .save(&source)
+            .unwrap();
+        fs::copy(&source, dir.path().join(format!("{name}-b.bmp"))).unwrap();
+    }
+    image::RgbaImage::from_pixel(32, 32, image::Rgba([12, 45, 68, 255]))
+        .save_with_format(dir.path().join("image.ICO"), image::ImageFormat::Ico)
+        .unwrap();
+    let thumbs = dir.path().join(".cache").join("thumbnails");
+    fs::create_dir_all(&thumbs).unwrap();
+    fs::copy(dir.path().join("wide-a.bmp"), thumbs.join("asset.bmp")).unwrap();
+
+    let run = |enabled, threshold, visual| {
+        scan_for_review(
+            &root,
+            visual,
+            4,
+            Exclusions { enabled, threshold },
+            Some(&cache),
+            &ScanControl::default(),
+        )
+    };
+    let first = run(false, 128, true);
+    assert_eq!(first.discovered, 8);
+    assert_eq!(first.errors, 0);
+    let filtered = run(true, 128, true);
+    assert_eq!(
+        (filtered.discovered, filtered.skipped, filtered.cache_hits),
+        (4, 4, 4)
+    );
+    assert!(filtered
+        .groups
+        .iter()
+        .flat_map(|group| &group.items)
+        .all(|item| matches!(item.dimensions, Some((128, 127) | (300, 60)))));
+    let filtered_again = run(true, 129, false);
+    assert_eq!((filtered_again.discovered, filtered_again.skipped), (2, 6));
+    assert_eq!(filtered_again.groups.len(), 1);
+    let unfiltered = run(false, 129, true);
+    assert_eq!(
+        (
+            unfiltered.discovered,
+            unfiltered.skipped,
+            unfiltered.cache_hits
+        ),
+        (8, 0, 8)
+    );
+}
