@@ -14,8 +14,8 @@ use std::{
 };
 
 use theme::{
-    caption, destructive, panel, primary, title, ACCENT, CANVAS, DANGER, DANGER_TINT, INK, LINE,
-    MUTED, SURFACE, TINT,
+    caption, destructive, panel, primary, title, ACCENT, CANVAS, DANGER, DANGER_TINT, LINE, MUTED,
+    SURFACE, TINT,
 };
 type Preview = (PathBuf, Option<egui::ColorImage>);
 
@@ -190,6 +190,10 @@ impl App {
         if let Some(scan) = &self.scan {
             match scan.try_recv() {
                 Ok(report) => {
+                    if let Some(first) = report.groups.first() {
+                        self.group = Some(0);
+                        self.comparison = (first.recommended + 1) % first.items.len();
+                    }
                     self.report = Some(report);
                     self.scan = None;
                 }
@@ -1148,13 +1152,14 @@ impl eframe::App for App {
             egui::SidePanel::left("groups-panel")
                 .resizable(true)
                 .width_range(230.0..=max_sidebar)
-                .default_width(300.0_f32.min(max_sidebar))
+                .default_width(330.0_f32.min(max_sidebar))
                 .frame(
                     egui::Frame::new()
                         .fill(SURFACE)
                         .inner_margin(egui::Margin::same(12)),
                 )
                 .show(ctx, |ui| {
+                    ui.set_min_width(ui.available_width());
                     if self.show_setup {
                         egui::ScrollArea::vertical()
                             .id_salt("workspace-options")
