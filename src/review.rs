@@ -57,6 +57,10 @@ fn inspect(path: &Path, deny_writes: bool) -> io::Result<File> {
 }
 
 impl Snapshot {
+    pub(crate) fn digest(&self) -> [u8; 32] {
+        self.digest
+    }
+
     pub(crate) fn capture(path: &Path, bytes: u64, ready: &impl Fn() -> bool) -> io::Result<Self> {
         let mut file = inspect(path, false)?;
         Self::read(path, bytes, &mut file, ready)

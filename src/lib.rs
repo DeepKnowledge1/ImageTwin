@@ -328,17 +328,31 @@ fn run_scan(
         candidates.len() * 2 + if visual { report.discovered } else { 0 },
         Ordering::Relaxed,
     );
-    let mut partials = hash_groups(&candidates, true, &ready, &advance, &mut report.errors);
+    let mut partials = hash_groups(
+        &candidates,
+        true,
+        review,
+        &ready,
+        &advance,
+        &mut report.errors,
+    );
     let finalists: Vec<_> = partials
         .values()
-        .filter(|items| items.len() > 1 && items[0].bytes > 128 * 1024)
+        .filter(|items| items.len() > 1 && items[0].0.bytes > 128 * 1024)
         .flatten()
-        .copied()
+        .map(|(item, _)| *item)
         .collect();
     control
         .total
         .fetch_sub(candidates.len() - finalists.len(), Ordering::Relaxed);
-    let exact = hash_groups(&finalists, false, &ready, &advance, &mut report.errors);
+    let exact = hash_groups(
+        &finalists,
+        false,
+        review,
+        &ready,
+        &advance,
+        &mut report.errors,
+    );
     let small_exact = partials
         .drain()
         .filter_map(|((bytes, _), items)| (bytes <= 128 * 1024).then_some(items));
@@ -347,11 +361,18 @@ fn run_scan(
         .chain(small_exact)
         .filter(|items| items.len() > 1)
     {
-        items.sort_by(|a, b| a.path.cmp(&b.path));
+        items.sort_by(|a, b| a.0.path.cmp(&b.0.path));
         report.groups.push(Group {
             kind: "Exact",
             recommended: 0,
-            items: items.into_iter().cloned().collect(),
+            items: items
+                .into_iter()
+                .map(|(item, snapshot)| {
+                    let mut item = item.clone();
+                    item.snapshot = snapshot;
+                    item
+                })
+                .collect(),
         });
     }
     if visual && ready() {
@@ -378,7 +399,9 @@ fn run_scan(
                 let now = std::fs::metadata(&item.path)
                     .ok()
                     .and_then(|metadata| metadata.modified().ok());
-                let snapshot = if now.is_some() && now == item.modified {
+                let snapshot = if item.snapshot.is_some() {
+                    item.snapshot.clone()
+                } else if now.is_some() && now == item.modified {
                     Snapshot::capture(&item.path, item.bytes, &ready).ok()
                 } else {
                     None
@@ -401,13 +424,16 @@ fn run_scan(
     report
 }
 
+type HashedItem<'a> = (&'a Item, Option<Snapshot>);
+
 fn hash_groups<'a>(
     candidates: &[&'a Item],
     partial: bool,
+    review: bool,
     ready: &(impl Fn() -> bool + Sync),
     advance: &(impl Fn() + Sync),
     errors: &mut usize,
-) -> HashMap<(u64, [u8; 32]), Vec<&'a Item>> {
+) -> HashMap<(u64, [u8; 32]), Vec<HashedItem<'a>>> {
     let mut groups = HashMap::new();
     for batch in candidates.chunks(256) {
         if !ready() {
@@ -419,17 +445,24 @@ fn hash_groups<'a>(
                 if !ready() {
                     return None;
                 }
-                let hash = digest(&item.path, Some(item.bytes), partial, ready);
+                // A small file's sample is its whole content. Keep verifiable evidence
+                // as soon as any full hash completes, even if the scan is later cancelled.
+                let hash = if review && (!partial || item.bytes <= 128 * 1024) {
+                    Snapshot::capture(&item.path, item.bytes, ready)
+                        .map(|snapshot| (snapshot.digest(), Some(snapshot)))
+                } else {
+                    digest(&item.path, Some(item.bytes), partial, ready).map(|hash| (hash, None))
+                };
                 advance();
                 Some((item, hash))
             })
             .collect();
         for (item, hash) in hashes {
             match hash {
-                Ok(hash) => groups
+                Ok((hash, snapshot)) => groups
                     .entry((item.bytes, hash))
                     .or_insert_with(Vec::new)
-                    .push(item),
+                    .push((item, snapshot)),
                 Err(_) => *errors += 1,
             }
         }
@@ -545,5 +578,54 @@ fn group_visual(
             recommended,
             items: members.into_iter().map(|id| all[id].clone()).collect(),
         });
+    }
+}
+
+#[cfg(test)]
+mod cancelled_review_tests {
+    use super::*;
+
+    #[test]
+    fn completed_exact_hashes_retain_snapshots_after_cancellation() {
+        let directory = tempfile::tempdir().unwrap();
+        for (bytes, partial) in [(16, true), (130 * 1024, false)] {
+            let items: Vec<_> = ["a.jpg", "b.jpg", "c.jpg"]
+                .into_iter()
+                .map(|name| {
+                    let path = directory.path().join(name);
+                    std::fs::write(&path, vec![9; bytes]).unwrap();
+                    Item {
+                        path,
+                        bytes: bytes as u64,
+                        dimensions: None,
+                        snapshot: None,
+                        modified: None,
+                    }
+                })
+                .collect();
+            let progress = AtomicUsize::new(0);
+            let mut errors = 0;
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .build()
+                .unwrap();
+            let groups = pool.install(|| {
+                hash_groups(
+                    &items.iter().collect::<Vec<_>>(),
+                    partial,
+                    true,
+                    &|| progress.load(Ordering::Relaxed) < 2,
+                    &|| {
+                        progress.fetch_add(1, Ordering::Relaxed);
+                    },
+                    &mut errors,
+                )
+            });
+            assert_eq!(errors, 0);
+            assert_eq!(groups.len(), 1);
+            let completed = groups.values().next().unwrap();
+            assert_eq!(completed.len(), 2);
+            assert!(completed.iter().all(|(_, snapshot)| snapshot.is_some()));
+        }
     }
 }
