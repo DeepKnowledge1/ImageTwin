@@ -467,25 +467,24 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn leaf_path_can_change_before_the_shell_handoff() {
+    fn standard_leaf_rename_is_rejected_while_file_is_verified() {
         let dir = tempfile::tempdir().unwrap();
         let report = fixtures(dir.path());
         let item = &report.groups[0].items[0];
-        let original = dir.path().join("moved-original.bmp");
-        let inert_replacement = b"disposable replacement";
+        let renamed = dir.path().join("moved-original.bmp");
         let result = recycle_with(std::slice::from_ref(item), None, |path| {
-            fs::rename(path, &original).unwrap();
-            fs::write(path, inert_replacement).unwrap();
-            assert_eq!(fs::read(path).unwrap(), inert_replacement);
+            let attempt = fs::rename(path, &renamed);
+            assert_eq!(attempt.unwrap_err().raw_os_error(), Some(32));
             assert_eq!(
-                crate::hash(&original).unwrap(),
+                crate::hash(path).unwrap(),
                 item.snapshot.as_ref().unwrap().digest()
             );
             Err("Stopped at the mock recycler".into())
         });
         assert!(result.moved.is_empty());
         assert_eq!(result.failed[0].1, "Stopped at the mock recycler");
-        assert_eq!(fs::read(&item.path).unwrap(), inert_replacement);
+        assert!(item.path.exists());
+        assert!(!renamed.exists());
     }
 
     #[cfg(windows)]
