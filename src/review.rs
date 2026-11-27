@@ -52,18 +52,31 @@ fn guard_parents(path: &Path) -> io::Result<Vec<File>> {
         os::windows::fs::OpenOptionsExt,
         path::{Component, Prefix},
     };
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+    use windows_sys::Win32::{
+        Storage::FileSystem::{
+            GetDriveTypeW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ,
+        },
+        System::WindowsProgramming::DRIVE_FIXED,
     };
 
+    let unsupported = || io::Error::other("Recycling requires a fixed local drive path");
     let mut components = path.components();
-    if !matches!(components.next(), Some(Component::Prefix(prefix))
-        if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
-        || components.next() != Some(Component::RootDir)
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return Err(unsupported());
+    };
+    let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = prefix.kind() else {
+        return Err(unsupported());
+    };
+    if components.next() != Some(Component::RootDir)
         || components.any(|part| !matches!(part, Component::Normal(_)))
     {
-        return Err(io::Error::other("Recycling requires a local drive path"));
+        return Err(unsupported());
+    }
+    let root = [u16::from(drive), u16::from(b':'), u16::from(b'\\'), 0];
+    if unsafe { GetDriveTypeW(root.as_ptr()) } != DRIVE_FIXED {
+        return Err(unsupported());
     }
 
     let mut parents: Vec<_> = path.ancestors().skip(1).filter(|p| p.has_root()).collect();
@@ -71,7 +84,7 @@ fn guard_parents(path: &Path) -> io::Result<Vec<File>> {
     let mut guards = Vec::with_capacity(parents.len());
     for parent in parents {
         let guard = OpenOptions::new()
-            .access_mode(FILE_READ_ATTRIBUTES)
+            .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES)
             .share_mode(FILE_SHARE_READ)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(parent)?;
@@ -429,6 +442,56 @@ mod tests {
         });
         assert_eq!(result.failed.len(), 1);
         assert!(item.path.exists());
+    }
+
+    #[test]
+    fn cancelled_report_keeps_overlap_guard_after_a_prior_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut report = fixtures(dir.path());
+        report.cancelled = true;
+        let first = report.groups[0].items[0].path.clone();
+        let (batch, emptied) = report.plan_removal(&HashSet::from([first.clone()]));
+        assert_eq!(batch.len(), 1);
+        assert!(emptied.is_empty());
+        report.remove_moved(&HashSet::from([first.clone()]));
+        let selected = report.groups[0]
+            .items
+            .iter()
+            .map(|item| item.path.clone())
+            .chain([first])
+            .collect();
+        let (batch, emptied) = report.plan_removal(&selected);
+        assert_eq!(batch.len(), 2);
+        assert_eq!(emptied, vec![0, 1]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recycling_refuses_junction_and_network_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        fs::create_dir(&source).unwrap();
+        let junction = dir.path().join("junction");
+        let output = std::process::Command::new("cmd.exe")
+            .arg("/c")
+            .arg("mklink")
+            .arg("/J")
+            .arg(&junction)
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+        assert!(guard_parents(&junction.join("test.bmp"))
+            .unwrap_err()
+            .to_string()
+            .contains("redirected folder"));
+        assert!(
+            guard_parents(Path::new(r"\\fixture.invalid\share\test.bmp"))
+                .unwrap_err()
+                .to_string()
+                .contains("fixed local")
+        );
+        fs::remove_dir(junction).unwrap();
     }
 
     #[cfg(windows)]

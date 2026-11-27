@@ -11,7 +11,7 @@ cargo test --locked --all-targets
 cargo run --locked --release
 ```
 
-The Windows workflow runs formatting checks and tests, compiles the desktop executable, runs a cold and warm scan on a generated corpus, builds the x64 MSI and tests install, desktop startup and uninstall, and tests a Recycle Bin round trip. The executable and MSI are uploaded as run artifacts after those steps succeed. Manually dispatched runs can benchmark all four corpus sizes. Publishing is opt-in on an existing tag matching the package version and requires full validation.
+The Windows workflow runs formatting checks and tests, compiles the desktop executable, runs a cold and warm scan on a generated corpus, builds the x64 MSI and tests install, desktop startup and uninstall, and tests a Recycle Bin round trip. The executable and MSI are uploaded as run artifacts after those steps succeed. Manually dispatched runs can benchmark 1K, 10K and 100K images, with 1M available as an optional stress tier. Publishing is opt-in on an existing tag matching the package version and requires full validation.
 
 ## How scanning works
 
@@ -44,7 +44,7 @@ foreach ($n in 1000, 10000, 100000, 1000000) {
 }
 ```
 
-The benchmark reports file count, elapsed seconds, throughput, errors, group count and cache hits. Record the CPU, memory, filesystem and storage device with your results. The generated 32 × 32 BMPs exercise discovery, hash filtering and index behavior. Use your own corpus to measure realistic decode costs and match accuracy.
+The benchmark reports file count, elapsed seconds, throughput, errors, group count, cache hits and peak process memory. Append `--cancel` after the cache path to measure cancellation latency once progress passes 100 discovered files. Record the CPU, memory, filesystem and storage device with your results. The generated 32 × 32 BMPs exercise discovery, hash filtering and index behavior. Use your own corpus to measure realistic decode costs and match accuracy.
 
 
 ## Find images without people

@@ -2,7 +2,13 @@
   <Package Name="ImageTwin" Manufacturer="Deep Knowledge Space"
            Version="$(var.ProductVersion)" Language="1033" Scope="perMachine"
            UpgradeCode="1FB72A31-5307-4DC5-A9E5-1289F5DDF5B1">
-    <MajorUpgrade DowngradeErrorMessage="A newer version of ImageTwin is already installed." />
+    <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="A newer version of ImageTwin is already installed." />
+    <?ifdef TestRollback ?>
+    <CustomAction Id="AbortTestUpgrade" Error="Intentional ImageTwin rollback test failure." />
+    <InstallExecuteSequence>
+      <Custom Action="AbortTestUpgrade" After="RemoveExistingProducts" Condition="WIX_UPGRADE_DETECTED" />
+    </InstallExecuteSequence>
+    <?endif?>
     <MediaTemplate EmbedCab="yes" />
     <StandardDirectory Id="ProgramMenuFolder" />
     <StandardDirectory Id="ProgramFiles64Folder">

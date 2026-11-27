@@ -51,9 +51,7 @@ mod windows_scan {
                 },
                 Environment::ExpandEnvironmentStringsW,
             },
-            UI::Shell::{
-                IShellLinkW, ShellLink, SLGP_RAWPATH, SLR_NOSEARCH, SLR_NOUPDATE, SLR_NO_UI,
-            },
+            UI::Shell::{IShellLinkW, ShellLink, SLGP_RAWPATH, SLR_NOSEARCH, SLR_NO_UI},
         },
     };
 
@@ -143,8 +141,9 @@ mod windows_scan {
             return Ok(None);
         }
 
-        // Allow link tracking, but avoid recursive searches, prompts, and saving changes.
-        let flags = (SLR_NO_UI.0 | SLR_NOSEARCH.0 | SLR_NOUPDATE.0) as u32 | (500 << 16);
+        // Resolve in memory. SLR_UPDATE can write a moved target back to the .lnk,
+        // so the scan omits it and never calls IPersistFile::Save.
+        let flags = (SLR_NO_UI.0 | SLR_NOSEARCH.0) as u32 | (500 << 16);
         let resolved = if unsafe { link.Resolve(None, flags) }.is_ok() {
             reported_target(&link, path, 0).ok().flatten()
         } else {
@@ -374,6 +373,10 @@ mod windows_scan {
             assert_eq!(fs::read(&live).unwrap(), before_live);
             let broken = broken_link.canonicalize().unwrap();
             assert_eq!(report.shortcuts[&live].status, TargetStatus::Present);
+            assert_eq!(
+                report.shortcuts[&live].path.canonicalize().unwrap(),
+                root.join("犬-é.PNG").canonicalize().unwrap()
+            );
             assert_eq!(report.shortcuts[&broken].status, TargetStatus::Missing);
             assert!(report
                 .groups
