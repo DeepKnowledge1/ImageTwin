@@ -337,7 +337,7 @@ impl App {
         for (index, root) in self.roots.iter().enumerate() {
             ui.push_id(index, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.small_button("Remove").clicked() {
+                    if ui.button("Remove").clicked() {
                         remove = Some(index);
                     }
                     let path = display_path(root);
@@ -450,11 +450,13 @@ impl App {
                             caption(ui, "skipped");
                         });
                         if total > 0 && phase != "Preparing comparison" {
+                            let fraction = (done as f32 / total as f32).clamp(0.0, 1.0);
                             ui.add(
-                                egui::ProgressBar::new(done as f32 / total as f32)
+                                egui::ProgressBar::new(fraction)
                                     .fill(ACCENT)
-                                    .show_percentage(),
+                                    .desired_height(10.0),
                             );
+                            caption(ui, format!("{:.0}% of scheduled work", fraction * 100.0));
                         }
                         ui.horizontal(|ui| {
                             if ui
@@ -626,7 +628,20 @@ impl App {
                 "Some copies were not verified. Finish a scan to make those copies selectable.",
             );
         }
+        if self.checked.len() >= group.items.len()
+            && group
+                .items
+                .iter()
+                .all(|item| self.checked.contains(&item.path))
+        {
+            ui.label(
+                RichText::new("All copies in this group are selected")
+                    .color(DANGER)
+                    .strong(),
+            );
+        }
         ui.add_space(8.0);
+        let preview_height = (ui.clip_rect().height() - 370.0).clamp(125.0, 330.0);
         ui.columns(2, |columns| {
             for (column, id) in columns.iter_mut().zip([group.recommended, self.comparison]) {
                 panel(SURFACE, 10).show(column, |column| {
@@ -645,7 +660,7 @@ impl App {
                         item,
                         &self.thumbnails,
                         &mut self.requests,
-                        egui::vec2(width, (width * 0.82).clamp(100.0, 330.0)),
+                        egui::vec2(width, (width * 0.82).clamp(90.0, preview_height)),
                     );
                     let dimensions = item.dimensions.map_or_else(
                         || "Dimensions unavailable".into(),

@@ -94,19 +94,26 @@ function Find-AppControl([string] $Name, [bool] $Enabled = $true) {
         $element.Current.Name -eq $Name -and $element.Current.IsEnabled -eq $Enabled
     }
 }
+function Find-AppButton([string] $Name, [bool] $Enabled = $true) {
+    Find-Control $root {
+        param($element)
+        $element.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and
+            $element.Current.Name -eq $Name -and $element.Current.IsEnabled -eq $Enabled
+    }
+}
 function Open-FolderPicker {
-    Click-Control (Find-AppControl 'Add folders')
+    Click-Control (Find-AppButton 'Add folders')
     Find-Control $desktop {
         param($element)
         $element.Current.ProcessId -eq $App.Id -and $element.Current.Name -eq 'Add folders to ImageTwin'
     }
 }
 
-Find-AppControl 'Start scan' $false | Out-Null
+Find-AppButton 'Start scan' $false | Out-Null
 $dialog = Open-FolderPicker
 $cancel = Find-Control $dialog { param($element) $element.Current.Name -eq 'Cancel' }
 Click-Control $cancel
-Find-AppControl 'Add folders' | Out-Null
+Find-AppButton 'Add folders' | Out-Null
 Write-Host 'First-launch picker and dialog cancellation verified.'
 
 $dialog = Open-FolderPicker
@@ -114,25 +121,38 @@ $fixtureItem = Find-Control $dialog { param($element) $element.Current.Name -eq 
 Click-Control $fixtureItem
 $selectFolder = Find-Control $dialog { param($element) $element.Current.Name -in @('Select Folder', 'Choose Folder') }
 Click-Control $selectFolder
-Click-Control (Find-AppControl 'Start scan')
+Click-Control (Find-AppButton 'Start scan')
 
 $group = Find-Control $root {
     param($element)
     $element.Current.Name -like 'Exact duplicates*2 copies*'
 }
 Click-Control $group
-Find-AppControl 'Copy full path' | Out-Null
+Find-AppButton 'Copy full path' | Out-Null
 Save-Window (Join-Path $destination 'ImageTwin-results.png')
-Write-Host 'Native folder selection, scan and comparison verified.'
+$fitWidth = [Math]::Min(820, $width)
+$fitHeight = [Math]::Min(600, $height)
+if (![ImageTwinSmoke]::SetWindowPos($window, [IntPtr]::Zero, 8, 8, $fitWidth, $fitHeight, 0x0040)) {
+    throw 'Could not resize the comparison window.'
+}
+Start-Sleep -Milliseconds 450
+$copy = Find-AppButton 'Copy full path'
+if ($copy.Current.IsOffscreen) { throw 'The copy-path action is offscreen after resizing.' }
+Click-Control $copy
+if ((Get-Clipboard -Raw) -notlike "*ImageTwin-review-fixture*") {
+    throw 'Copy full path did not copy the image path.'
+}
+[ImageTwinSmoke]::SetWindowPos($window, [IntPtr]::Zero, 8, 8, $width, $height, 0x0040) | Out-Null
+Write-Host 'Native folder selection, scan, comparison, resizing and path copy verified.'
 
-Click-Control (Find-AppControl 'Select all in group')
-Click-Control (Find-AppControl 'Move to Recycle Bin')
+Click-Control (Find-AppButton 'Select all in group')
+Click-Control (Find-AppButton 'Move to Recycle Bin')
 Find-Control $root { param($element) $element.Current.Name -like 'All remaining copies selected*' } | Out-Null
 Save-Window (Join-Path $destination 'ImageTwin-confirmation.png')
-Click-Control (Find-AppControl 'Cancel')
-Click-Control (Find-AppControl 'Clear group selection')
+Click-Control (Find-AppButton 'Cancel')
+Click-Control (Find-AppButton 'Clear group selection')
 Click-Control (Find-AppControl 'Select photo-copy.png for removal')
-Click-Control (Find-AppControl 'Move to Recycle Bin')
+Click-Control (Find-AppButton 'Move to Recycle Bin')
 Find-AppControl 'Move 1 file to the Recycle Bin?' | Out-Null
 # The confirmation button is the last action with this name in the modal tree.
 $buttons = $root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
@@ -142,6 +162,6 @@ Find-AppControl 'No duplicates found' | Out-Null
 if ((Test-Path (Join-Path $fixture 'photo-copy.png')) -or !(Test-Path (Join-Path $fixture 'photo.png'))) {
     throw 'Review did not recycle only the selected disposable copy.'
 }
-Click-Control (Find-AppControl 'Start scan')
+Click-Control (Find-AppButton 'Start scan')
 Find-AppControl 'No duplicates found' | Out-Null
 Write-Host 'Whole-group confirmation, dismissal, one-copy recycling and zero-match rescan verified.'

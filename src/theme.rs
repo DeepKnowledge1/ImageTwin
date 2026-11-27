@@ -33,6 +33,7 @@ pub fn install(ctx: &egui::Context) {
     visuals.window_fill = SURFACE;
     visuals.window_stroke = Stroke::new(1.0_f32, LINE);
     visuals.faint_bg_color = CANVAS;
+    visuals.extreme_bg_color = CANVAS;
     visuals.selection.bg_fill = TINT;
     visuals.selection.stroke = Stroke::new(1.5_f32, ACCENT);
     visuals.error_fg_color = DANGER;
