@@ -5,7 +5,11 @@ on:
   workflow_dispatch:
     inputs:
       full_validation:
-        description: Run the benchmark at all four corpus sizes
+        description: Run generated benchmarks at 1K, 10K and 100K images
+        type: boolean
+        default: false
+      stress_validation:
+        description: Also run the optional 1M image stress tier
         type: boolean
         default: false
       publish:
@@ -31,42 +35,69 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo test --locked --release --all-targets
       - run: cargo build --locked --release --bin imagetwin --example scan_benchmark
-      - name: Benchmark smoke test
+      - name: Generated corpus benchmarks
         run: |
-          python scripts/generate_corpus.py smoke-corpus 1000
-          & ./target/release/examples/scan_benchmark.exe smoke-corpus visual smoke.sqlite
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $warm = & ./target/release/examples/scan_benchmark.exe smoke-corpus visual smoke.sqlite
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $warm
-          $result = $warm | ConvertFrom-Json
-          if ($result.files -ne 1000 -or $result.cache_hits -ne 1000) {
-            throw 'Incremental scan did not reuse all 1,000 signatures'
-          }
-      - name: Full corpus benchmarks
-        if: inputs.full_validation || inputs.publish
-        run: |
-          foreach ($n in 1000, 10000, 100000, 1000000) {
+          New-Item -ItemType Directory -Path evidence
+          @{
+            runner = $env:RUNNER_OS
+            os = (Get-CimInstance Win32_OperatingSystem).Caption
+            build = (Get-CimInstance Win32_OperatingSystem).BuildNumber
+            cpu = (Get-CimInstance Win32_Processor).Name
+            memory_bytes = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
+            filesystem = (Get-Volume -DriveLetter (Get-Location).Drive.Name).FileSystem
+            dataset = 'generate_corpus.py, 32x32 BMP, deterministic'
+            cold_definition = 'new SQLite cache; OS filesystem cache is uncontrolled'
+            commit = $env:GITHUB_SHA
+          } | ConvertTo-Json | Set-Content evidence/conditions.json
+          $sizes = @(1000)
+          if ('${{ inputs.full_validation || inputs.publish }}' -eq 'true') { $sizes += 10000, 100000 }
+          if ('${{ inputs.stress_validation }}' -eq 'true') { $sizes += 1000000 }
+          foreach ($n in $sizes) {
             $corpus = "corpus-$n"
             $cache = "$corpus.sqlite"
             python scripts/generate_corpus.py $corpus $n
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            foreach ($mode in 'exact', 'visual', 'visual') {
-              & ./target/release/examples/scan_benchmark.exe $corpus $mode $cache
+            foreach ($phase in 'exact', 'cold', 'warm', 'cancel') {
+              $arguments = switch ($phase) {
+                exact { @($corpus, 'exact') }
+                cancel { @($corpus, 'visual', $cache, '--cancel') }
+                default { @($corpus, 'visual', $cache) }
+              }
+              $output = & ./target/release/examples/scan_benchmark.exe @arguments
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $output
+              $result = $output | ConvertFrom-Json
+              $result | Add-Member -NotePropertyName phase -NotePropertyValue $phase
+              $result | ConvertTo-Json -Compress | Add-Content evidence/generated.jsonl
+              if ($phase -eq 'warm' -and ($result.files -ne $n -or $result.cache_hits -ne $n)) {
+                throw "Incremental scan did not reuse all $n signatures"
+              }
             }
           }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ImageTwin-generated-benchmarks
+          path: evidence/
+          if-no-files-found: warn
       - name: Build MSI
         run: |
           dotnet tool install wix --tool-path wix-tools --version 5.0.2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
           $version = ($metadata.packages | Where-Object { $_.name -eq 'imagetwin' }).version
+          $productVersion = $version.Split('-')[0]
           New-Item -ItemType Directory -Path dist
           Copy-Item target/release/imagetwin.exe dist/imagetwin.exe
           Copy-Item assets/YOLOX-LICENSE.txt dist/YOLOX-LICENSE.txt
-          & ./wix-tools/wix.exe build installer/ImageTwin.wxs -arch x64 -d "Executable=dist/imagetwin.exe" -d "ProductVersion=$version" -d "DetectorLicense=dist/YOLOX-LICENSE.txt" -o dist/ImageTwin-x64.msi
+          & ./wix-tools/wix.exe build installer/ImageTwin.wxs -arch x64 -d "Executable=dist/imagetwin.exe" -d "ProductVersion=$productVersion" -d "DetectorLicense=dist/YOLOX-LICENSE.txt" -o dist/ImageTwin-x64.msi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item docs/beta-release-notes.md dist/RELEASE-NOTES.md
+          python scripts/release_inventory.py dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem dist -File | Sort-Object Name | ForEach-Object {
+            "$((Get-FileHash $_.FullName).Hash.ToLowerInvariant())  $($_.Name)"
+          } | Set-Content -Encoding ascii dist/SHA256SUMS.txt
       - name: Install, open and uninstall ImageTwin
         run: |
           $msi = (Resolve-Path dist/ImageTwin-x64.msi).Path
@@ -122,6 +153,10 @@ jobs:
             dist/ImageTwin-x64.msi
             dist/ImageTwin-*.png
             dist/YOLOX-LICENSE.txt
+            dist/RELEASE-NOTES.md
+            dist/THIRD-PARTY-NOTICES.md
+            dist/ImageTwin.cdx.json
+            dist/SHA256SUMS.txt
           if-no-files-found: error
 
   publish:
@@ -142,4 +177,4 @@ jobs:
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
           test "v$version" = "$GITHUB_REF_NAME"
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/imagetwin.exe dist/ImageTwin-x64.msi dist/YOLOX-LICENSE.txt
+          gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file dist/RELEASE-NOTES.md dist/imagetwin.exe dist/ImageTwin-x64.msi dist/YOLOX-LICENSE.txt dist/THIRD-PARTY-NOTICES.md dist/ImageTwin.cdx.json dist/SHA256SUMS.txt

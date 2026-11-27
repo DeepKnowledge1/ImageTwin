@@ -64,6 +64,48 @@ fn visual_verification_rejects_color_collision_and_cache_invalidates_on_edit() {
 }
 
 #[test]
+fn visual_cache_rejects_replacement_with_same_size_and_timestamps() {
+    use std::fs::{FileTimes, OpenOptions};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = [dir.path().to_owned()];
+    let cache = dir.path().join("catalog.sqlite");
+    let original = dir.path().join("a.bmp");
+    let replacement = dir.path().join("replacement.bmp");
+    solid(&original, 16, [240, 0, 0]);
+    solid(&dir.path().join("b.bmp"), 32, [240, 0, 0]);
+    let run = || scan_with_control(&root, true, 4, Some(&cache), &ScanControl::default());
+    assert_eq!(run().groups.len(), 1);
+    assert_eq!(run().cache_hits, 2);
+
+    let before = fs::metadata(&original).unwrap();
+    solid(&replacement, 16, [0, 240, 0]);
+    let times = FileTimes::new().set_modified(before.modified().unwrap());
+    #[cfg(windows)]
+    let times = {
+        use std::os::windows::fs::FileTimesExt;
+        times.set_created(before.created().unwrap())
+    };
+    OpenOptions::new()
+        .write(true)
+        .open(&replacement)
+        .unwrap()
+        .set_times(times)
+        .unwrap();
+    fs::rename(replacement, &original).unwrap();
+    let after = fs::metadata(original).unwrap();
+    assert_eq!(after.len(), before.len());
+    assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+    #[cfg(windows)]
+    assert_eq!(after.created().unwrap(), before.created().unwrap());
+
+    let replaced = run();
+    assert_eq!(replaced.errors, 0);
+    assert_eq!(replaced.cache_hits, 1);
+    assert!(replaced.groups.is_empty());
+}
+
+#[test]
 fn cancel_unblocks_a_paused_scan() {
     let dir = tempfile::tempdir().unwrap();
     let control = ScanControl::default();

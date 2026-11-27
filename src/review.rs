@@ -23,6 +23,17 @@ fn identity(file: &File) -> io::Result<(u64, u64)> {
 
 #[cfg(windows)]
 fn identity(file: &File) -> io::Result<(u64, u64)> {
+    let info = windows_file_info(file)?;
+    Ok((
+        u64::from(info.dwVolumeSerialNumber),
+        (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    ))
+}
+
+#[cfg(windows)]
+fn windows_file_info(
+    file: &File,
+) -> io::Result<windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
@@ -32,10 +43,48 @@ fn identity(file: &File) -> io::Result<(u64, u64)> {
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok((
-        u64::from(info.dwVolumeSerialNumber),
-        (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
-    ))
+    Ok(info)
+}
+
+#[cfg(windows)]
+fn guard_parents(path: &Path) -> io::Result<Vec<File>> {
+    use std::{
+        os::windows::fs::OpenOptionsExt,
+        path::{Component, Prefix},
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+    };
+
+    let mut components = path.components();
+    if !matches!(components.next(), Some(Component::Prefix(prefix))
+        if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+        || components.next() != Some(Component::RootDir)
+        || components.any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return Err(io::Error::other("Recycling requires a local drive path"));
+    }
+
+    let mut parents: Vec<_> = path.ancestors().skip(1).filter(|p| p.has_root()).collect();
+    parents.reverse();
+    let mut guards = Vec::with_capacity(parents.len());
+    for parent in parents {
+        let guard = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(parent)?;
+        let info = windows_file_info(&guard)?;
+        if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !guard.metadata()?.is_dir()
+        {
+            return Err(io::Error::other(
+                "Recycling through a redirected folder is unavailable",
+            ));
+        }
+        guards.push(guard);
+    }
+    Ok(guards)
 }
 
 fn inspect(path: &Path, deny_writes: bool) -> io::Result<File> {
@@ -48,8 +97,12 @@ fn inspect(path: &Path, deny_writes: bool) -> io::Result<File> {
     if deny_writes {
         use std::os::windows::fs::OpenOptionsExt;
         // Permit the shell to rename the file and deny new writable handles.
-        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
-        options.share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE);
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        };
+        options
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
     #[cfg(not(windows))]
     let _ = deny_writes;
@@ -129,7 +182,22 @@ fn recycle_with(
     for item in items {
         let verified = (|| {
             let expected = item.snapshot.as_ref().ok_or("Rescan to verify this file")?;
+            #[cfg(windows)]
+            let _parents = guard_parents(&item.path).map_err(|error| error.to_string())?;
             let mut file = inspect(&item.path, true).map_err(|error| error.to_string())?;
+            #[cfg(windows)]
+            {
+                use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+                let info = windows_file_info(&file).map_err(|error| error.to_string())?;
+                if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                    || info.nNumberOfLinks != 1
+                {
+                    return Err(
+                        "Recycling a reparse point or multiply linked file is unavailable".into(),
+                    );
+                }
+            }
             if identity(&file).map_err(|error| error.to_string())? != expected.identity {
                 return Err("File was replaced since the scan".into());
             }
@@ -360,6 +428,37 @@ mod tests {
             panic!("replacement reached recycler")
         });
         assert_eq!(result.failed.len(), 1);
+        assert!(item.path.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recycling_guards_parent_and_rejects_hard_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("selected");
+        fs::create_dir(&parent).unwrap();
+        let report = fixtures(&parent);
+        let item = &report.groups[0].items[0];
+        let renamed = dir.path().join("renamed");
+        let result = recycle_with(std::slice::from_ref(item), None, |path| {
+            assert!(fs::rename(&parent, &renamed).is_err());
+            assert_eq!(
+                crate::hash(path).unwrap(),
+                item.snapshot.as_ref().unwrap().digest()
+            );
+            Err("Fixture leaves the selected file in place".into())
+        });
+        assert_eq!(
+            result.failed[0].1,
+            "Fixture leaves the selected file in place"
+        );
+        assert!(item.path.exists());
+
+        fs::hard_link(&item.path, dir.path().join("alias.bmp")).unwrap();
+        let result = recycle_with(std::slice::from_ref(item), None, |_| {
+            panic!("multiply linked file reached recycler")
+        });
+        assert!(result.failed[0].1.contains("multiply linked"));
         assert!(item.path.exists());
     }
 

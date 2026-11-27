@@ -17,7 +17,7 @@ The Windows workflow runs formatting checks and tests, compiles the desktop exec
 
 - Exact scans group files by byte length and hash the first and last 64 KiB of large files with BLAKE3. Files that share the sampled digest receive a full BLAKE3 digest. Small files are hashed in full during the sample pass.
 - Visual scans compute pHash and dHash using an orientation-corrected image. pHash bands index distinct hashes and produce candidates, which are checked against both hash distances, aspect ratio and a downsampled RGB comparison. Each match is verified against its group's reference image. The keep recommendation prefers pixel count, then file size.
-- SQLite reuses visual signatures when the path, size and timestamps match. The Windows cache is stored under `%LOCALAPPDATA%\ImageTwin`. Exact scans read current file content. Delete the cache while the application is closed to force fresh visual signatures.
+- SQLite reuses visual signatures when the path and encoded content match. Inputs larger than 16 MiB bypass the signature cache. The Windows cache is stored under `%LOCALAPPDATA%\ImageTwin`. Exact scans read current file content. Delete the cache while the application is closed to force fresh visual signatures.
 - The scanner batches hash work and limits visual decoding to four workers. Discovery and the in-memory index still grow with the number of files, and common hashes can increase candidate checks. Pause and cancel are cooperative. An image decode already underway can finish before the operation settles.
 - Add folders with the folder picker or by dropping them into the window. **Exclude icons and thumbnails** is off by default. It skips ICO files, known thumbnail caches, and files whose width and height are both below the saved threshold (128 px by default).
 - Compare exact or visual matches, then select the copies to recycle. The confirmation lists every selected path and identifies groups where the selection includes every copy. ImageTwin checks file identity and contents before recycling, updates the results and cache after successful moves, and reports failures by path. Recover items with **Restore** in the Windows Recycle Bin.
@@ -27,6 +27,8 @@ The Windows workflow runs formatting checks and tests, compiles the desktop exec
 Add folders and choose **Find image shortcuts**. This separate scan checks Windows `.lnk` files pointing to supported image formats, including links whose targets are missing. Results show the shortcut path, target path, and target status. Select any shortcuts you want to recycle and review the confirmation. ImageTwin moves the selected shortcut files to the Recycle Bin and leaves their target images in place. The duplicate scan's visual matching and icon or thumbnail exclusions do not apply to this mode.
 
 ONNX embeddings are optional in the design and are currently omitted. GIFs and other multi-frame formats are compared using the decoded image, without frame-by-frame verification. Tests for Windows shell behavior and performance on representative real-world photo libraries are required before promoting a build to v1.0.
+
+[Windows acceptance and release procedures](docs/windows-acceptance.md) cover the desktop and installer checks.
 
 ## Reproduce the scan benchmarks
 

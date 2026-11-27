@@ -235,7 +235,7 @@ fn run_scan(
     };
     let mut report = Report::default();
     let mut cache = cache_path
-        .filter(|_| visual || exclusions.enabled)
+        .filter(|_| visual)
         .and_then(|path| match cache::Cache::open(path) {
             Ok(cache) => Some(cache),
             Err(_) => {
@@ -243,7 +243,6 @@ fn run_scan(
                 None
             }
         });
-    let mut dimension_updates = Vec::new();
     let mut seen = HashSet::new();
     let mut sizes: HashMap<u64, Vec<Item>> = HashMap::new();
     for root in roots {
@@ -269,24 +268,7 @@ fn run_scan(
                     if seen.insert(path.clone()) {
                         let bytes = metadata.len();
                         let dimensions = if exclusions.enabled {
-                            let stamp = cache.as_ref().and_then(|_| cache::stamp(&metadata));
-                            let cached = stamp
-                                .as_deref()
-                                .and_then(|stamp| cache.as_ref()?.dimensions(&path, stamp));
-                            let dimensions = cached.or_else(|| image_dimensions(&path));
-                            if let (None, Some(stamp), Some(dimensions)) =
-                                (cached, stamp, dimensions)
-                            {
-                                dimension_updates.push((path.clone(), stamp, dimensions));
-                                if dimension_updates.len() >= 256 {
-                                    if cache.as_mut().is_some_and(|db| {
-                                        db.store_dimensions(&dimension_updates).is_err()
-                                    }) {
-                                        report.errors += 1;
-                                    }
-                                    dimension_updates.clear();
-                                }
-                            }
+                            let dimensions = image_dimensions(&path);
                             if dimensions.is_some_and(|(w, h)| {
                                 w < exclusions.threshold && h < exclusions.threshold
                             }) {
@@ -318,13 +300,6 @@ fn run_scan(
         }
     }
     drop(seen);
-    if !dimension_updates.is_empty()
-        && cache
-            .as_mut()
-            .is_some_and(|db| db.store_dimensions(&dimension_updates).is_err())
-    {
-        report.errors += 1;
-    }
     control.set_phase(1);
 
     let candidates: Vec<_> = sizes
@@ -496,40 +471,59 @@ fn group_visual(
         if !ready() {
             break;
         }
-        let pending: Vec<_> = batch
-            .iter()
-            .map(|item| {
-                let stamp = std::fs::metadata(&item.path)
-                    .ok()
-                    .and_then(|metadata| cache::stamp(&metadata));
-                let cached = stamp
-                    .as_deref()
-                    .and_then(|stamp| cache.as_ref()?.get(&item.path, stamp));
-                (item, stamp, cached)
-            })
-            .collect();
-        let compute =
-            |(item, stamp, cached): (&Item, Option<String>, Option<visual::Signature>)| {
-                let hit = cached.is_some();
-                let signature = if ready() {
-                    cached.or_else(|| visual::signature(&item.path))
-                } else {
-                    None
-                };
-                let stamp = stamp.filter(|stamp| {
-                    !hit && std::fs::metadata(&item.path)
-                        .ok()
-                        .and_then(|metadata| cache::stamp(&metadata))
-                        .as_ref()
-                        == Some(stamp)
-                });
-                advance();
-                (signature, stamp, hit)
+        // Bound the encoded data held by each worker. Larger files use the
+        // existing streaming decoder and bypass the persistent cache.
+        const MAX_CACHE_INPUT: u64 = 16 * 1024 * 1024;
+        let cache_path_enabled = cache.is_some();
+        let cache_lookup = std::sync::Mutex::new(cache.as_mut());
+        let compute = |item: &Item| {
+            let result = if !ready() {
+                (None, None, false)
+            } else if cache_path_enabled && item.bytes <= MAX_CACHE_INPUT {
+                let encoded = (|| -> io::Result<Vec<u8>> {
+                    let mut file = File::open(&item.path)?.take(MAX_CACHE_INPUT + 1);
+                    let mut bytes = Vec::new();
+                    let mut buffer = [0; 64 * 1024];
+                    while ready() {
+                        let count = file.read(&mut buffer)?;
+                        if count == 0 {
+                            return Ok(bytes);
+                        }
+                        bytes.extend_from_slice(&buffer[..count]);
+                    }
+                    Err(io::Error::other("Scan cancelled"))
+                })();
+                match encoded {
+                    Ok(bytes) if bytes.len() as u64 <= MAX_CACHE_INPUT => {
+                        let stamp = format!("content-v2:{}", blake3::hash(&bytes));
+                        let cached = cache_lookup
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .and_then(|db| db.get(&item.path, &stamp));
+                        match cached {
+                            Some(signature) => (Some(signature), None, true),
+                            None => (
+                                visual::signature_from_bytes(&item.path, &bytes),
+                                Some(stamp),
+                                false,
+                            ),
+                        }
+                    }
+                    Ok(_) => (visual::signature(&item.path), None, false),
+                    Err(_) => (None, None, false),
+                }
+            } else {
+                (visual::signature(&item.path), None, false)
             };
-        let signatures: Vec<_> = match &pool {
-            Ok(pool) => pool.install(|| pending.into_par_iter().map(compute).collect()),
-            Err(_) => pending.into_iter().map(compute).collect(),
+            advance();
+            result
         };
+        let signatures: Vec<_> = match &pool {
+            Ok(pool) => pool.install(|| batch.par_iter().map(compute).collect()),
+            Err(_) => batch.iter().map(compute).collect(),
+        };
+        drop(cache_lookup);
         let mut updates = Vec::new();
         for (offset, (signature, stamp, hit)) in signatures.into_iter().enumerate() {
             if !ready() {

@@ -1,6 +1,6 @@
 [package]
 name = "imagetwin"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 edition = "2021"
 [dependencies]
 blake3 = "1"
@@ -16,7 +16,7 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.31", default-features = false, features = ["accesskit", "default_fonts", "wgpu"] }
 wgpu = { version = "24", default-features = false, features = ["dx12"] }
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 windows = { version = "0.58", features = ["Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Environment", "Win32_UI_Shell"] }
 
 [target.'cfg(not(windows))'.dependencies]
