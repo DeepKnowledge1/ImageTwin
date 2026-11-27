@@ -1,0 +1,53 @@
+{
+  "dataset": "COCO128 (128 labeled photographs)",
+  "people": {
+    "metrics": {
+      "fn": 2,
+      "fp": 3,
+      "precision": 0.9516129032258065,
+      "recall": 0.9672131147540983,
+      "tn": 64,
+      "tp": 59
+    },
+    "mismatches": [
+      {
+        "annotated_person": true,
+        "file": "000000000061.jpg"
+      },
+      {
+        "annotated_person": true,
+        "file": "000000000127.jpg"
+      },
+      {
+        "annotated_person": false,
+        "file": "000000000138.jpg"
+      },
+      {
+        "annotated_person": false,
+        "file": "000000000387.jpg"
+      },
+      {
+        "annotated_person": false,
+        "file": "000000000581.jpg"
+      }
+    ],
+    "positive": "COCO class 0 annotated; predicted when absent from No person detected",
+    "seconds": 20.168837807
+  },
+  "platform": "linux",
+  "visual": {
+    "metrics": {
+      "fn": 0,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "tn": 32512,
+      "tp": 128
+    },
+    "mismatches": [],
+    "positive": "the original and 50% resized JPEG share a source",
+    "prediction": "both images are in an exact or visual result group",
+    "seconds": 0.325474763,
+    "threshold": 4
+  }
+}
