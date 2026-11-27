@@ -86,34 +86,104 @@ try {
 Copy-Item (Join-Path $fixture 'photo.png') (Join-Path $fixture 'photo-copy.png')
 
 $root = [Windows.Automation.AutomationElement]::FromHandle($window)
-Click-Control (Find-Control $root { param($element) $element.Current.Name -eq 'Add folders' })
 $desktop = [Windows.Automation.AutomationElement]::RootElement
-$dialog = Find-Control $desktop {
-    param($element)
-    $element.Current.ProcessId -eq $App.Id -and $element.Current.ClassName -eq '#32770'
+
+function Find-AppControl([string] $Name, [bool] $Enabled = $true) {
+    Find-Control $root {
+        param($element)
+        $element.Current.Name -eq $Name -and $element.Current.IsEnabled -eq $Enabled
+    }
 }
-# Multi-folder selection needs a selected folder item in the dialog.
-$shell.AppActivate($App.Id) | Out-Null
-$shell.SendKeys('%d')
-Start-Sleep -Milliseconds 250
-Set-Clipboard -Value $fixtureParent
-$shell.SendKeys('^v')
-$shell.SendKeys('{ENTER}')
-$fixtureItem = Find-Control $dialog {
-    param($element)
-    $element.Current.Name -eq 'ImageTwin-review-fixture'
+function Find-AppButton([string] $Name, [bool] $Enabled = $true) {
+    try {
+        Find-Control $root {
+            param($element)
+            $element.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and
+                $element.Current.Name -eq $Name -and $element.Current.IsEnabled -eq $Enabled
+        }
+    } catch {
+        throw "ImageTwin button '$Name' did not reach enabled=$Enabled. $_"
+    }
 }
-Click-Control $fixtureItem
+function Open-FolderPicker {
+    Click-Control (Find-AppButton 'Add folders')
+    Find-Control $desktop {
+        param($element)
+        $element.Current.ProcessId -eq $App.Id -and $element.Current.Name -eq 'Add folders to ImageTwin'
+    }
+}
+
+Find-AppButton 'Start scan' $false | Out-Null
+$dialog = Open-FolderPicker
+$cancel = Find-Control $dialog { param($element) $element.Current.Name -eq 'Cancel' }
+Click-Control $cancel
+Find-AppButton 'Add folders' | Out-Null
+Write-Host 'First-launch picker and dialog cancellation verified.'
+
+$dialog = Open-FolderPicker
+$fixtureItem = Find-Control $dialog { param($element) $element.Current.Name -eq 'ImageTwin-review-fixture' }
+$selectionPattern = $null
+if ($fixtureItem.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref] $selectionPattern)) {
+    $selectionPattern.Select()
+    if (!$selectionPattern.Current.IsSelected) { throw 'The fixture folder was not selected.' }
+} else {
+    Click-Control $fixtureItem
+}
+Start-Sleep -Milliseconds 300
 $selectFolder = Find-Control $dialog {
     param($element)
-    $element.Current.Name -in @('Select Folder', 'Choose Folder')
+    $element.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and
+        $element.Current.Name -in @('Select Folder', 'Choose Folder') -and $element.Current.IsEnabled
 }
-$selectFolder.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+$invoke = $null
+if ($selectFolder.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref] $invoke)) {
+    $invoke.Invoke()
+} else {
+    Click-Control $selectFolder
+}
 Find-Control $root { param($element) $element.Current.Name -like '*ImageTwin-review-fixture*' } | Out-Null
-Click-Control (Find-Control $root { param($element) $element.Current.Name -eq 'Start scan' -and $element.Current.IsEnabled })
-Click-Control (Find-Control $root { param($element) $element.Current.Name -like 'Exact duplicates*2 copies*' })
-Find-Control $root { param($element) $element.Current.Name -eq 'Copy full path' } | Out-Null
+Write-Host 'The selected folder is visible in ImageTwin.'
+Click-Control (Find-AppButton 'Start scan')
+
+$group = Find-Control $root {
+    param($element)
+    $element.Current.Name -like 'Exact duplicates*2 copies*'
+}
+Click-Control $group
+Find-AppButton 'Copy full path' | Out-Null
 Save-Window (Join-Path $destination 'ImageTwin-results.png')
-[ImageTwinSmoke]::SetWindowPos($window, [IntPtr]::Zero, 8, 8, 820, 600, 0x0040) | Out-Null
-Find-Control $root { param($element) $element.Current.Name -eq 'Copy full path' -and !$element.Current.IsOffscreen } | Out-Null
-Write-Host 'Startup, folder picker, results comparison and resized comparison verified.'
+$fitWidth = [Math]::Min(820, $width)
+$fitHeight = [Math]::Min(600, $height)
+if (![ImageTwinSmoke]::SetWindowPos($window, [IntPtr]::Zero, 8, 8, $fitWidth, $fitHeight, 0x0040)) {
+    throw 'Could not resize the comparison window.'
+}
+Start-Sleep -Milliseconds 450
+$copy = Find-AppButton 'Copy full path'
+if ($copy.Current.IsOffscreen) { throw 'The copy-path action is offscreen after resizing.' }
+Click-Control $copy
+if ((Get-Clipboard -Raw) -notlike "*ImageTwin-review-fixture*") {
+    throw 'Copy full path did not copy the image path.'
+}
+[ImageTwinSmoke]::SetWindowPos($window, [IntPtr]::Zero, 8, 8, $width, $height, 0x0040) | Out-Null
+Write-Host 'Native folder selection, scan, comparison, resizing and path copy verified.'
+
+Click-Control (Find-AppButton 'Select all in group')
+Click-Control (Find-AppButton 'Move to Recycle Bin')
+Find-Control $root { param($element) $element.Current.Name -like 'All remaining copies selected*' } | Out-Null
+Save-Window (Join-Path $destination 'ImageTwin-confirmation.png')
+Click-Control (Find-AppButton 'Cancel')
+Click-Control (Find-AppButton 'Clear group selection')
+Click-Control (Find-AppControl 'Select photo-copy.png for removal')
+Click-Control (Find-AppButton 'Move to Recycle Bin')
+Find-AppControl 'Move 1 file to the Recycle Bin?' | Out-Null
+# The confirmation button is the last action with this name in the modal tree.
+$buttons = $root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
+    Where-Object { $_.Current.Name -eq 'Move to Recycle Bin' -and $_.Current.IsEnabled }
+Click-Control ($buttons | Select-Object -Last 1)
+Find-AppControl 'No duplicates found' | Out-Null
+if ((Test-Path (Join-Path $fixture 'photo-copy.png')) -or !(Test-Path (Join-Path $fixture 'photo.png'))) {
+    throw 'Review did not recycle only the selected disposable copy.'
+}
+Click-Control (Find-AppButton 'Start scan')
+Find-AppControl 'No duplicates found' | Out-Null
+Write-Host 'Whole-group confirmation, dismissal, one-copy recycling and zero-match rescan verified.'
