@@ -51,7 +51,7 @@ mod windows_scan {
                 },
                 Environment::ExpandEnvironmentStringsW,
             },
-            UI::Shell::{IShellLinkW, ShellLink, SLGP_RAWPATH},
+            UI::Shell::{IShellLinkW, ShellLink, SLGP_RAWPATH, SLR_NOSEARCH, SLR_NO_UI},
         },
     };
 
@@ -87,30 +87,88 @@ mod windows_scan {
         wide
     }
 
-    fn read_target(path: &Path) -> windows::core::Result<Option<PathBuf>> {
-        // Load the shortcut itself and read its stored path. Avoid invoking or resolving it.
-        unsafe {
-            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
-            let file: IPersistFile = link.cast()?;
-            file.Load(PCWSTR(wide_path(path).as_ptr()), STGM_READ)?;
-            let mut target = [0; 260];
-            link.GetPath(&mut target, ptr::null_mut(), SLGP_RAWPATH.0 as u32)?;
-            if target[0] == 0 {
-                return Ok(None);
-            }
-            let required = ExpandEnvironmentStringsW(PCWSTR(target.as_ptr()), None);
-            if required == 0 {
-                return Err(windows::core::Error::from_win32());
-            }
-            let mut expanded = vec![0; required as usize];
-            let written = ExpandEnvironmentStringsW(PCWSTR(target.as_ptr()), Some(&mut expanded));
-            if written == 0 || written > required {
-                return Err(windows::core::Error::from_win32());
-            }
-            Ok(Some(PathBuf::from(OsString::from_wide(
-                &expanded[..written as usize - 1],
-            ))))
+    fn reported_target(
+        link: &IShellLinkW,
+        shortcut: &Path,
+        flags: u32,
+    ) -> windows::core::Result<Option<ShortcutTarget>> {
+        let mut target = [0; 260];
+        unsafe { link.GetPath(&mut target, ptr::null_mut(), flags)? };
+        if target[0] == 0 {
+            return Ok(None);
         }
+        let required = unsafe { ExpandEnvironmentStringsW(PCWSTR(target.as_ptr()), None) };
+        if required == 0 {
+            return Err(windows::core::Error::from_win32());
+        }
+        let mut expanded = vec![0; required as usize];
+        let written =
+            unsafe { ExpandEnvironmentStringsW(PCWSTR(target.as_ptr()), Some(&mut expanded)) };
+        if written == 0 || written > required {
+            return Err(windows::core::Error::from_win32());
+        }
+        let path = PathBuf::from(OsString::from_wide(&expanded[..written as usize - 1]));
+        if !supported(&path) {
+            return Ok(None);
+        }
+        let path = if path.is_absolute() {
+            path
+        } else {
+            shortcut.parent().unwrap_or(Path::new("")).join(path)
+        };
+        Ok(Some(ShortcutTarget {
+            status: target_status(&path),
+            path,
+        }))
+    }
+
+    fn read_target(path: &Path) -> windows::core::Result<Option<ShortcutTarget>> {
+        let link: IShellLinkW =
+            unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)? };
+        let file: IPersistFile = link.cast()?;
+        unsafe { file.Load(PCWSTR(wide_path(path).as_ptr()), STGM_READ)? };
+
+        // The raw path can retain the old drive letter after Windows relocates a target.
+        let shell_target = reported_target(&link, path, 0)?;
+        if shell_target
+            .as_ref()
+            .is_some_and(|target| target.status == TargetStatus::Present)
+        {
+            return Ok(shell_target);
+        }
+        let raw_target = reported_target(&link, path, SLGP_RAWPATH.0 as u32)?;
+        if shell_target.is_none() && raw_target.is_none() {
+            return Ok(None);
+        }
+
+        // Allow link tracking, but avoid recursive searches, prompts, and saving changes.
+        let flags = (SLR_NO_UI.0 | SLR_NOSEARCH.0) as u32 | (500 << 16);
+        let resolved = if unsafe { link.Resolve(None, flags) }.is_ok() {
+            reported_target(&link, path, 0).ok().flatten()
+        } else {
+            None
+        };
+        Ok(preferred_target(resolved, shell_target, raw_target))
+    }
+
+    fn preferred_target(
+        resolved: Option<ShortcutTarget>,
+        shell: Option<ShortcutTarget>,
+        raw: Option<ShortcutTarget>,
+    ) -> Option<ShortcutTarget> {
+        if resolved
+            .as_ref()
+            .is_some_and(|target| target.status == TargetStatus::Present)
+        {
+            return resolved;
+        }
+        if raw
+            .as_ref()
+            .is_some_and(|target| target.status == TargetStatus::Present)
+        {
+            return raw;
+        }
+        shell.or(raw)
     }
 
     fn target_status(path: &Path) -> TargetStatus {
@@ -171,7 +229,7 @@ mod windows_scan {
                 let bytes = metadata.len();
                 let snapshot = Snapshot::capture(&path, bytes, &|| control.ready());
                 let target = match read_target(&path) {
-                    Ok(Some(target)) if supported(&target) => target,
+                    Ok(Some(target)) => target,
                     Ok(_) => {
                         report.skipped += 1;
                         control.skipped.fetch_add(1, Ordering::Relaxed);
@@ -182,11 +240,6 @@ mod windows_scan {
                         continue;
                     }
                 };
-                let target = if target.is_absolute() {
-                    target
-                } else {
-                    path.parent().unwrap_or(Path::new("")).join(target)
-                };
                 // The target path must describe the same shortcut that can later be recycled.
                 let snapshot = snapshot.ok().filter(|expected| {
                     Snapshot::capture(&path, bytes, &|| control.ready())
@@ -195,13 +248,7 @@ mod windows_scan {
                 if snapshot.is_none() {
                     report.errors += 1;
                 }
-                report.shortcuts.insert(
-                    path.clone(),
-                    ShortcutTarget {
-                        status: target_status(&target),
-                        path: target,
-                    },
-                );
+                report.shortcuts.insert(path.clone(), target);
                 report.groups.push(Group {
                     kind: IMAGE_SHORTCUT,
                     recommended: 0,
@@ -275,6 +322,25 @@ mod windows_scan {
         }
 
         #[test]
+        fn prefers_the_resolved_drive_and_preserves_the_broken_fallback() {
+            let raw = || ShortcutTarget {
+                path: PathBuf::from(r"D:\photos\image.jpg"),
+                status: TargetStatus::Missing,
+            };
+            let resolved = ShortcutTarget {
+                path: PathBuf::from(r"G:\photos\image.jpg"),
+                status: TargetStatus::Present,
+            };
+            let found = preferred_target(Some(resolved), Some(raw()), Some(raw())).unwrap();
+            assert_eq!(found.path, PathBuf::from(r"G:\photos\image.jpg"));
+            assert_eq!(found.status, TargetStatus::Present);
+
+            let broken = preferred_target(None, None, Some(raw())).unwrap();
+            assert_eq!(broken.path, raw().path);
+            assert_eq!(broken.status, TargetStatus::Missing);
+        }
+
+        #[test]
         fn finds_live_and_broken_image_links_and_skips_other_targets() {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path();
@@ -291,6 +357,8 @@ mod windows_scan {
                     fs::remove_file(target).unwrap();
                 }
             }
+            let broken_link = root.join("broken.lnk");
+            let before_scan = fs::read(&broken_link).unwrap();
             let report =
                 scan_image_shortcuts(&[root.to_owned(), root.to_owned()], &ScanControl::default())
                     .unwrap();
@@ -299,7 +367,8 @@ mod windows_scan {
             assert_eq!(report.errors, 0);
             assert_eq!(report.groups.len(), 2);
             let live = root.join("live.LNK").canonicalize().unwrap();
-            let broken = root.join("broken.lnk").canonicalize().unwrap();
+            assert_eq!(fs::read(&broken_link).unwrap(), before_scan);
+            let broken = broken_link.canonicalize().unwrap();
             assert_eq!(report.shortcuts[&live].status, TargetStatus::Present);
             assert_eq!(report.shortcuts[&broken].status, TargetStatus::Missing);
             assert!(report
