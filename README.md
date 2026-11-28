@@ -35,7 +35,7 @@ The same photo in multiple folders. Near-identical exports. Broken shortcuts. Im
 </tr>
 </table>
 
-## ✨ Four ways to find image clutter
+## ✨ What ImageTwin can find
 
 <table>
 <tr>
@@ -46,6 +46,9 @@ The same photo in multiple folders. Near-identical exports. Broken shortcuts. Im
 <td valign="top"><h3>03 · Image shortcuts</h3>🔗 <b>Find links, not just photos.</b><br><br>Inspect Windows .lnk shortcuts, target paths and missing targets. Recycle the shortcut without removing its target image.</td>
 <td valign="top"><h3>04 · Photos without detected people</h3>👤 <b>Review your collection with offline AI.</b><br><br>Use the bundled YOLOX-Tiny person detector to identify images labeled “No person detected.” Always review the results.</td>
 </tr>
+<tr>
+<td colspan="2" valign="top"><h3>05 · Possibly damaged images</h3>Check supported image files for decoding errors, review the findings and recycle flagged files in bulk.</td>
+</tr>
 </table>
 
 | What are you looking for? | Scan mode |
@@ -54,6 +57,7 @@ The same photo in multiple folders. Near-identical exports. Broken shortcuts. Im
 | Images that look alike | Visual matching |
 | Image shortcuts, including missing targets | Find image shortcuts |
 | Photos with no detected person | Find images without people |
+| Images that fail to decode | Find damaged images |
 
 ## 🚀 Get started
 
@@ -69,6 +73,10 @@ Visit the [GitHub Releases page](https://github.com/DeepKnowledge1/ImageTwin/rel
 
 > [!TIP]
 > Enable **Exclude icons and thumbnails** to skip ICO files, known thumbnail-cache folders and images with both dimensions below your configured threshold (128 pixels by default). This option is off initially and does not affect shortcut scanning.
+
+### Review damaged images
+
+Choose **Find damaged images** to check supported files for decoding errors. Review the reported paths and decoder messages. **Recycle all flagged images** opens a confirmation for the verified files in the results. ImageTwin skips recycling files it cannot verify, including unsupported files, access errors, and images that exceed decoder limits. This check uses the default decoded image and can miss damage in later frames or pages.
 
 ## 🛡️ Your files, your decision
 
@@ -198,7 +206,3 @@ Found a bug or have an idea? [Open an issue](https://github.com/DeepKnowledge1/I
 If ImageTwin helps you, consider giving the project a ⭐ on GitHub.
 
 </div>
-## Find damaged images
-
-Choose **Find damaged images** to check supported files for decoding errors. Review the reported paths and decoder messages. **Recycle all flagged images** opens a confirmation for the verified files in the results. ImageTwin skips recycling files it cannot verify, including unsupported files, access errors, and images that exceed decoder limits. This check uses the default decoded image and can miss damage in later frames or pages.
-
