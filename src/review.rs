@@ -283,6 +283,10 @@ impl Report {
         self.plan_removal(&selected)
     }
 
+    pub fn plan_shortcut_cleanup(&self) -> (Vec<Item>, Vec<usize>) {
+        self.plan_removal(&self.shortcuts.keys().cloned().collect())
+    }
+
     pub fn remove_moved(&mut self, moved: &HashSet<PathBuf>) {
         for group in &mut self.groups {
             let previous = group.items[group.recommended].path.clone();
@@ -456,6 +460,11 @@ mod tests {
                 }],
             });
         }
+        let (all, emptied_groups) = report.plan_shortcut_cleanup();
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().all(|item| item.path != target));
+        assert!(emptied_groups.is_empty());
+
         let selected = report.groups[0].items[0].path.clone();
         let (items, emptied_groups) = report.plan_removal(&HashSet::from([selected.clone()]));
         assert_eq!(items.len(), 1);
