@@ -196,6 +196,11 @@ if ((Get-Clipboard -Raw) -notlike "*ImageTwin-review-fixture*") {
 Write-Host 'Native folder selection, scan, comparison, resizing and path copy verified.'
 
 try {
+    Activate-AppControl (Find-AppButton 'Exact')
+    Activate-AppControl (Find-AppButton 'Select visible results')
+    Find-AppControl '2 selected' | Out-Null
+    Activate-AppControl (Find-AppButton 'Clear selection')
+    Activate-AppControl (Find-AppButton 'All matches')
     Activate-AppControl (Find-AppButton 'Select all in group')
     Find-AppControl '2 selected' | Out-Null
     Activate-AppControl (Find-AppButton 'Move to Recycle Bin')
