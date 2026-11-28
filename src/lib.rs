@@ -361,6 +361,7 @@ fn run_scan(
                 })
                 .collect(),
         });
+        control.found.fetch_add(1, Ordering::Relaxed);
     }
     if visual && ready() {
         let mut all: Vec<_> = sizes.into_values().flatten().collect();
@@ -372,6 +373,7 @@ fn run_scan(
             &mut cache,
             &ready,
             &advance,
+            &control.found,
             &mut report,
         );
     }
@@ -463,6 +465,7 @@ fn group_visual(
     cache: &mut Option<cache::Cache>,
     ready: &(impl Fn() -> bool + Sync),
     advance: &(impl Fn() + Sync),
+    found: &AtomicUsize,
     report: &mut Report,
 ) {
     let pool = rayon::ThreadPoolBuilder::new()
@@ -557,7 +560,11 @@ fn group_visual(
                 }
             }
             if let Some((_, representative)) = best {
-                representatives[representative].1.push(id);
+                let members = &mut representatives[representative].1;
+                members.push(id);
+                if members.len() == 2 {
+                    found.fetch_add(1, Ordering::Relaxed);
+                }
             } else {
                 index.insert(&signature, threshold, representatives.len());
                 representatives.push((signature, vec![id]));

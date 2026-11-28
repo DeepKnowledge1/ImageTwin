@@ -171,6 +171,7 @@ fn scan(
                                 modified: None,
                             }],
                         });
+                        control.found.fetch_add(1, Ordering::Relaxed);
                     }
                 }
                 Err(_) => report.errors += 1,
@@ -254,15 +255,14 @@ mod tests {
         }
         std::fs::write(path.join("broken.png"), b"invalid image").unwrap();
         let roots = [path.to_owned()];
-        let result = scan(
-            &roots,
-            Exclusions::default(),
-            &ScanControl::default(),
-            |image| Ok(image.to_rgb8().get_pixel(0, 0)[0] != 0),
-        );
+        let control = ScanControl::default();
+        let result = scan(&roots, Exclusions::default(), &control, |image| {
+            Ok(image.to_rgb8().get_pixel(0, 0)[0] != 0)
+        });
         assert_eq!(result.discovered, 2);
         assert_eq!(result.errors, 1);
         assert_eq!(result.groups.len(), 1);
+        assert_eq!(control.found.load(Ordering::Relaxed), 1);
         assert_eq!(
             result.groups[0].items[0].path.file_name().unwrap(),
             "candidate.png"
