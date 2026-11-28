@@ -22,6 +22,7 @@ fn full_digest_rejects_matching_sample_with_different_middle() {
     assert_eq!(report.discovered, 3);
     assert_eq!(report.errors, 0);
     assert_eq!(report.groups.len(), 1);
+    assert_eq!(control.found.load(Ordering::Relaxed), 1);
     assert_eq!(report.groups[0].items.len(), 2);
     assert_eq!(
         control.completed.load(Ordering::Relaxed),
@@ -44,7 +45,9 @@ fn visual_verification_rejects_color_collision_and_cache_invalidates_on_edit() {
     solid(&dir.path().join("b.bmp"), 32, [240, 0, 0]);
     solid(&dir.path().join("c.png"), 16, [0, 0, 240]);
     let run = || scan_with_control(&root, true, 4, Some(&cache), &ScanControl::default());
-    let cold = run();
+    let control = ScanControl::default();
+    let cold = scan_with_control(&root, true, 4, Some(&cache), &control);
+    assert_eq!(control.found.load(Ordering::Relaxed), 1);
     assert_eq!(cold.errors, 0);
     assert_eq!(cold.cache_hits, 0);
     assert_eq!(cold.groups.len(), 1);

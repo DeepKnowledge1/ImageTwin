@@ -261,6 +261,7 @@ mod windows_scan {
                         modified: metadata.modified().ok(),
                     }],
                 });
+                control.found.fetch_add(1, Ordering::Relaxed);
             }
         }
         report.cancelled = !control.ready();
@@ -375,9 +376,10 @@ mod windows_scan {
             let broken_link = root.join("broken.lnk");
             let before_scan = fs::read(&broken_link).unwrap();
             let before_live = fs::read(root.join("live.LNK")).unwrap();
+            let control = ScanControl::default();
             let report =
-                scan_image_shortcuts(&[root.to_owned(), root.to_owned()], &ScanControl::default())
-                    .unwrap();
+                scan_image_shortcuts(&[root.to_owned(), root.to_owned()], &control).unwrap();
+            assert_eq!(control.found.load(Ordering::Relaxed), 2);
             assert_eq!(report.discovered, 3);
             assert_eq!(report.skipped, 1);
             assert_eq!(report.errors, 0);

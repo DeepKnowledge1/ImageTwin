@@ -600,12 +600,17 @@ impl App {
                             ui.add_space(12.0);
                             ui.label(RichText::new(skipped.to_string()).size(24.0).strong());
                             caption(ui, "skipped");
-                            if self.scan_mode == ScanMode::Damaged {
-                                let found = self.control.found.load(Ordering::Relaxed);
-                                ui.add_space(12.0);
-                                ui.label(RichText::new(found.to_string()).size(24.0).strong());
-                                caption(ui, "found");
-                            }
+                            let found = self.control.found.load(Ordering::Relaxed);
+                            ui.add_space(12.0);
+                            ui.label(RichText::new(found.to_string()).size(24.0).strong());
+                            caption(
+                                ui,
+                                if self.scan_mode == ScanMode::Duplicates {
+                                    "groups found"
+                                } else {
+                                    "found"
+                                },
+                            );
                         });
                         if total > 0 && phase != "Preparing comparison" {
                             let fraction = (done as f32 / total as f32).clamp(0.0, 1.0);
