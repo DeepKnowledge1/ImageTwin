@@ -1174,11 +1174,21 @@ impl App {
         let Some(report) = &self.report else { return };
         let disabled = self.locked();
         let count = self.checked.len();
-        let action = ui
+        let (action, bulk) = ui
             .horizontal_wrapped(|ui| {
                 let clicked = ui
                     .add_enabled(!disabled && count > 0, primary("Move to Recycle Bin"))
                     .clicked();
+                let bulk = self.scan_mode == ScanMode::Duplicates
+                    && ui
+                        .add_enabled(
+                            !disabled,
+                            egui::Button::new("Recycle duplicates, keep recommended"),
+                        )
+                        .on_hover_text(
+                            "Review verified copies across all duplicate groups before recycling",
+                        )
+                        .clicked();
                 if self.recycle.is_some() {
                     caption(ui, "Moving selected copies…");
                 } else if count == 0 {
@@ -1193,11 +1203,23 @@ impl App {
                 } else {
                     ui.label(RichText::new(format!("{count} selected")).strong());
                 }
-                clicked
+                (clicked, bulk)
             })
             .inner;
-        if action {
-            let (items, emptied_groups) = report.plan_removal(&self.checked);
+        if action || bulk {
+            let (items, emptied_groups) = if bulk {
+                report.plan_recommended_cleanup()
+            } else {
+                report.plan_removal(&self.checked)
+            };
+            if bulk && (items.is_empty() || !emptied_groups.is_empty()) {
+                self.status =
+                    "No verified copies can be recycled while keeping every recommendation.".into();
+                return;
+            }
+            if bulk {
+                self.status.clear();
+            }
             let emptied_groups = emptied_groups
                 .into_iter()
                 .map(|index| &report.groups[index])

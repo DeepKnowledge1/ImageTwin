@@ -264,6 +264,25 @@ impl Report {
         (items, emptied)
     }
 
+    /// Keep every group's recommendation, even when that path appears in another group.
+    pub fn plan_recommended_cleanup(&self) -> (Vec<Item>, Vec<usize>) {
+        let recommended: HashSet<_> = self
+            .groups
+            .iter()
+            .filter_map(|group| group.items.get(group.recommended))
+            .map(|item| &item.path)
+            .collect();
+        let selected = self
+            .groups
+            .iter()
+            .filter(|group| group.items.len() > 1)
+            .flat_map(|group| &group.items)
+            .filter(|item| item.snapshot.is_some() && !recommended.contains(&item.path))
+            .map(|item| item.path.clone())
+            .collect();
+        self.plan_removal(&selected)
+    }
+
     pub fn remove_moved(&mut self, moved: &HashSet<PathBuf>) {
         for group in &mut self.groups {
             let previous = group.items[group.recommended].path.clone();
@@ -338,6 +357,29 @@ mod tests {
         report.groups[1].items[1].snapshot = None;
         let (batch, emptied) = report.plan_removal(&selected);
         assert_eq!(batch.len(), 2);
+        assert!(emptied.is_empty());
+    }
+
+    #[test]
+    fn bulk_cleanup_keeps_recommendations_across_overlapping_groups() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut report = fixtures(dir.path());
+        let remaining = report.groups[0].items[2].path.clone();
+        report.groups[0].recommended = 0;
+        report.groups[1].recommended = 1;
+
+        let (batch, emptied) = report.plan_recommended_cleanup();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].path, remaining);
+        assert!(emptied.is_empty());
+
+        for item in report.groups.iter_mut().flat_map(|group| &mut group.items) {
+            if item.path == remaining {
+                item.snapshot = None;
+            }
+        }
+        let (batch, emptied) = report.plan_recommended_cleanup();
+        assert!(batch.is_empty());
         assert!(emptied.is_empty());
     }
 
