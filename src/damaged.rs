@@ -78,6 +78,7 @@ pub fn scan_damaged_images(roots: &[PathBuf], control: &ScanControl) -> Report {
                             modified: metadata.modified().ok(),
                         }],
                     });
+                    control.found.fetch_add(1, Ordering::Relaxed);
                 }
             }
         }
@@ -108,7 +109,9 @@ mod tests {
         .unwrap();
         let bmp = dir.path().join("oversized.bmp");
         image::RgbImage::new(12_001, 1).save(bmp).unwrap();
-        let mut report = scan_damaged_images(&[dir.path().to_owned()], &ScanControl::default());
+        let control = ScanControl::default();
+        let mut report = scan_damaged_images(&[dir.path().to_owned()], &control);
+        assert_eq!(control.found.load(Ordering::Relaxed), 1);
         assert_eq!(report.discovered, 4);
         assert_eq!(report.errors, 2);
         assert_eq!(report.groups.len(), 1);
