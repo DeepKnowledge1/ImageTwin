@@ -242,3 +242,20 @@ if ((Test-Path (Join-Path $fixture 'photo-copy.png')) -or !(Test-Path (Join-Path
 Click-Control (Find-AppButton 'Start scan')
 Find-AppControl 'No duplicates found' | Out-Null
 Write-Host 'Keep-one safeguard, per-batch override, one-copy recycling and zero-match rescan verified.'
+
+$healthy = Join-Path $fixture 'photo.png'
+$healthyHash = (Get-FileHash -LiteralPath $healthy).Hash
+$bytes = [IO.File]::ReadAllBytes($healthy)
+$truncated = [byte[]]::new(24)
+[Array]::Copy($bytes, $truncated, $truncated.Length)
+$damaged = Join-Path $fixture 'damaged.png'
+[IO.File]::WriteAllBytes($damaged, $truncated)
+Activate-AppControl (Find-AppButton 'Find damaged images')
+Activate-AppControl (Find-AppButton 'Recycle all flagged images')
+Find-AppControl 'Move 1 file to the Recycle Bin?' | Out-Null
+Activate-AppControl (Find-AppButton 'Confirm recycling')
+Find-AppControl 'No damaged images detected' | Out-Null
+if ((Test-Path -LiteralPath $damaged) -or (Get-FileHash -LiteralPath $healthy).Hash -ne $healthyHash) {
+    throw 'Bulk damaged-image recycling did not preserve the healthy image.'
+}
+Write-Host 'Damaged image detection, bulk confirmation and healthy-image preservation verified.'

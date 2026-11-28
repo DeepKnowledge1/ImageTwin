@@ -198,3 +198,7 @@ Found a bug or have an idea? [Open an issue](https://github.com/DeepKnowledge1/I
 If ImageTwin helps you, consider giving the project a ⭐ on GitHub.
 
 </div>
+## Find damaged images
+
+Choose **Find damaged images** to check supported files for decoding errors. Review the reported paths and decoder messages. **Recycle all flagged images** opens a confirmation for the verified files in the results. ImageTwin skips recycling files it cannot verify, including unsupported files, access errors, and images that exceed decoder limits. This check uses the default decoded image and can miss damage in later frames or pages.
+

@@ -95,6 +95,7 @@ enum ScanMode {
     #[default]
     Duplicates,
     WithoutPeople,
+    Damaged,
     #[cfg(windows)]
     Shortcuts,
 }
@@ -208,6 +209,7 @@ impl App {
         self.scan = Some(rx);
         std::thread::spawn(move || {
             let report = match mode {
+                ScanMode::Damaged => Ok(imagetwin::scan_damaged_images(&roots, &control)),
                 ScanMode::WithoutPeople => scan_without_people(&roots, exclusions, &control),
                 #[cfg(windows)]
                 ScanMode::Shortcuts => imagetwin::scan_image_shortcuts(&roots, &control),
@@ -468,6 +470,7 @@ impl App {
                         {
                             self.start_scan(ScanMode::WithoutPeople);
                         }
+                        self.show_damaged_command(ui, available);
                         #[cfg(windows)]
                         self.show_shortcut_command(ui, available);
                     });
@@ -487,6 +490,8 @@ impl App {
                         ui,
                         if self.scan_mode == ScanMode::WithoutPeople {
                             "Finding images without people"
+                        } else if self.scan_mode == ScanMode::Damaged {
+                            "Checking for damaged images"
                         } else if self.scan_mode.is_shortcuts() {
                             "Finding image shortcuts"
                         } else {
@@ -578,10 +583,25 @@ impl App {
         }
     }
 
-    #[cfg(windows)]
-    fn show_shortcut_results(&mut self, ui: &mut egui::Ui) {
+    fn show_damaged_command(&mut self, ui: &mut egui::Ui, available: bool) {
+        if ui
+            .add_enabled(available, egui::Button::new("Find damaged images"))
+            .on_hover_text("Check supported image files for decoding errors.")
+            .clicked()
+        {
+            self.start_scan(ScanMode::Damaged);
+        }
+    }
+
+    fn show_file_results(&mut self, ui: &mut egui::Ui) {
         let Some(report) = &self.report else { return };
-        ui.label(RichText::new("Image shortcuts").size(21.0).strong());
+        let shortcuts = self.scan_mode.is_shortcuts();
+        let heading = if shortcuts {
+            "Image shortcuts"
+        } else {
+            "Possibly damaged images"
+        };
+        ui.label(RichText::new(heading).size(21.0).strong());
         caption(
             ui,
             format!(
@@ -594,10 +614,7 @@ impl App {
         if report.errors > 0 {
             ui.colored_label(
                 DANGER,
-                format!(
-                    "{} shortcuts or folders could not be checked",
-                    report.errors
-                ),
+                format!("{} files or folders could not be checked", report.errors),
             );
         }
         if report.cancelled {
@@ -606,11 +623,15 @@ impl App {
         ui.separator();
         let locked = self.locked();
         egui::ScrollArea::vertical()
-            .id_salt("shortcut-results")
+            .id_salt("single-file-results")
             .show_rows(ui, 50.0, report.groups.len(), |ui, rows| {
                 for index in rows {
                     let item = &report.groups[index].items[0];
-                    let target = &report.shortcuts[&item.path];
+                    let status = if shortcuts {
+                        report.shortcuts[&item.path].status.label()
+                    } else {
+                        "Decoding failed"
+                    };
                     let name = item.path.file_name().unwrap_or_default().to_string_lossy();
                     ui.push_id(&item.path, |ui| {
                         ui.horizontal(|ui| {
@@ -627,9 +648,9 @@ impl App {
                                 )
                             });
                             if checkbox
-                                .on_hover_text("Select shortcut for removal")
+                                .on_hover_text("Select file for removal")
                                 .on_disabled_hover_text(
-                                    "This shortcut must be verified before recycling.",
+                                    "This file must be verified before recycling.",
                                 )
                                 .changed()
                             {
@@ -651,12 +672,39 @@ impl App {
                                 {
                                     self.group = Some(index);
                                 }
-                                caption(ui, target.status.label());
+                                caption(ui, status);
                             });
                         });
                     });
                 }
             });
+    }
+
+    fn show_damaged_details(&self, ui: &mut egui::Ui) {
+        let Some(report) = &self.report else { return };
+        if let Some(group) = self.group.and_then(|index| report.groups.get(index)) {
+            let item = &group.items[0];
+            title(ui, "Possible image damage");
+            ui.label(display_path(&item.path));
+            ui.label(&report.damaged[&item.path]);
+            if ui.button("Copy file path").clicked() {
+                ui.ctx().copy_text(display_path(&item.path));
+            }
+        } else {
+            title(
+                ui,
+                if report.groups.is_empty() {
+                    if report.cancelled {
+                        "Scan cancelled"
+                    } else {
+                        "No damaged images detected"
+                    }
+                } else {
+                    "Select an image to review"
+                },
+            );
+        }
+        caption(ui, "ImageTwin checks the default decoded image. Unsupported formats, access problems, and files exceeding decoder limits are excluded from recycling.");
     }
 
     #[cfg(windows)]
@@ -708,9 +756,8 @@ impl App {
     }
 
     fn show_groups(&mut self, ui: &mut egui::Ui) {
-        #[cfg(windows)]
-        if self.scan_mode.is_shortcuts() {
-            self.show_shortcut_results(ui);
+        if self.scan_mode.is_shortcuts() || self.scan_mode == ScanMode::Damaged {
+            self.show_file_results(ui);
             return;
         }
         if self.scan_mode == ScanMode::WithoutPeople {
@@ -946,6 +993,7 @@ impl App {
                         {
                             self.start_scan(ScanMode::WithoutPeople);
                         }
+                        self.show_damaged_command(ui, valid);
                         #[cfg(windows)]
                         self.show_shortcut_command(ui, valid);
                     });
@@ -962,6 +1010,10 @@ impl App {
     }
 
     fn show_review(&mut self, ui: &mut egui::Ui) {
+        if self.scan_mode == ScanMode::Damaged {
+            self.show_damaged_details(ui);
+            return;
+        }
         #[cfg(windows)]
         if self.scan_mode.is_shortcuts() {
             self.show_shortcut_details(ui);
@@ -1184,6 +1236,11 @@ impl App {
                         "Recycle all shortcuts",
                         "Review all verified shortcuts. Their target images will stay in place.",
                     )
+                } else if self.scan_mode == ScanMode::Damaged {
+                    (
+                        "Recycle all flagged images",
+                        "Review all verified images flagged for possible damage.",
+                    )
                 } else {
                     (
                         "Recycle duplicates, keep recommended",
@@ -1201,6 +1258,8 @@ impl App {
                         ui,
                         if self.scan_mode.is_shortcuts() {
                             "Select shortcuts to recycle them."
+                        } else if self.scan_mode == ScanMode::Damaged {
+                            "Select flagged images to recycle them."
                         } else {
                             "Select copies in a group to recycle them."
                         },
@@ -1215,6 +1274,8 @@ impl App {
             let (items, emptied_groups) = if bulk {
                 if self.scan_mode.is_shortcuts() {
                     report.plan_shortcut_cleanup()
+                } else if self.scan_mode == ScanMode::Damaged {
+                    report.plan_damaged_cleanup()
                 } else {
                     report.plan_recommended_cleanup()
                 }
@@ -1224,6 +1285,8 @@ impl App {
             if bulk && (items.is_empty() || !emptied_groups.is_empty()) {
                 self.status = if self.scan_mode.is_shortcuts() {
                     "No verified shortcuts are available to recycle.".into()
+                } else if self.scan_mode == ScanMode::Damaged {
+                    "No verified flagged images are available to recycle.".into()
                 } else {
                     "No verified copies can be recycled while keeping every recommendation.".into()
                 };

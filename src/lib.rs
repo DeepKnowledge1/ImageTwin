@@ -1,5 +1,7 @@
 mod cache;
 mod control;
+mod damaged;
+pub use damaged::{scan_damaged_images, DAMAGED_IMAGE};
 mod people;
 mod review;
 mod shortcuts;
@@ -47,6 +49,8 @@ pub struct Report {
     pub groups: Vec<Group>,
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub shortcuts: HashMap<PathBuf, ShortcutTarget>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub damaged: HashMap<PathBuf, String>,
     pub errors: usize,
     pub discovered: usize,
     pub skipped: usize,

@@ -287,6 +287,10 @@ impl Report {
         self.plan_removal(&self.shortcuts.keys().cloned().collect())
     }
 
+    pub fn plan_damaged_cleanup(&self) -> (Vec<Item>, Vec<usize>) {
+        self.plan_removal(&self.damaged.keys().cloned().collect())
+    }
+
     pub fn remove_moved(&mut self, moved: &HashSet<PathBuf>) {
         for group in &mut self.groups {
             let previous = group.items[group.recommended].path.clone();
@@ -310,13 +314,14 @@ impl Report {
                 });
         }
         self.groups.retain(|group| {
-            if group.kind == IMAGE_SHORTCUT {
+            if matches!(group.kind, IMAGE_SHORTCUT | crate::DAMAGED_IMAGE) {
                 !group.items.is_empty()
             } else {
                 group.items.len() > 1
             }
         });
         self.shortcuts.retain(|path, _| !moved.contains(path));
+        self.damaged.retain(|path, _| !moved.contains(path));
     }
 }
 

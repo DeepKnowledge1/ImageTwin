@@ -30,6 +30,7 @@ impl ScanControl {
             3 => "Preparing comparison",
             4 => "Checking images for people",
             5 => "Inspecting Windows shortcuts",
+            6 => "Checking for damaged images",
             _ => "Discovering images",
         }
     }
