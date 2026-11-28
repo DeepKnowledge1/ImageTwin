@@ -74,6 +74,12 @@ Visit the [GitHub Releases page](https://github.com/DeepKnowledge1/ImageTwin/rel
 > [!TIP]
 > Enable **Exclude icons and thumbnails** to skip ICO files, known thumbnail-cache folders and images with both dimensions below your configured threshold (128 pixels by default). This option is off initially and does not affect shortcut scanning.
 
+### Select and review results
+
+Use **Select all** to check every verified file in the current scan, including duplicate groups hidden by the filter. Uncheck the files you want to keep, or use **Clear selection** to start over. Choose **Move to Recycle Bin** to review and confirm the remaining selection.
+
+Use **Up** and **Down** to move through results. In duplicate groups, use **Left** and **Right** to browse individual copies. Arrow keys leave the checked files as they are.
+
 ### Review damaged images
 
 Choose **Find damaged images** to check supported files for decoding errors. Review the reported paths and decoder messages. **Recycle all flagged images** opens a confirmation for the verified files in the results. ImageTwin skips recycling files it cannot verify, including unsupported files, access errors, and images that exceed decoder limits. This check uses the default decoded image and can miss damage in later frames or pages.

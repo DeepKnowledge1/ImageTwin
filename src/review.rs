@@ -314,7 +314,10 @@ impl Report {
                 });
         }
         self.groups.retain(|group| {
-            if matches!(group.kind, IMAGE_SHORTCUT | crate::DAMAGED_IMAGE) {
+            if matches!(
+                group.kind,
+                IMAGE_SHORTCUT | crate::DAMAGED_IMAGE | crate::NO_PERSON
+            ) {
                 !group.items.is_empty()
             } else {
                 group.items.len() > 1

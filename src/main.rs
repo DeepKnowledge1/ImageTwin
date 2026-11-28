@@ -141,6 +141,8 @@ struct App {
     group_filter: GroupFilter,
     show_setup: bool,
     comparison: usize,
+    reveal_result: Option<usize>,
+    reveal_member: Option<usize>,
     checked: HashSet<PathBuf>,
     confirming: Option<Confirmation>,
     recycle: Option<mpsc::Receiver<Removal>>,
@@ -156,6 +158,67 @@ struct App {
 impl App {
     fn locked(&self) -> bool {
         self.scan.is_some() || self.recycle.is_some() || self.confirming.is_some()
+    }
+
+    fn navigate_results(&mut self, ctx: &egui::Context) {
+        if self.locked() || self.show_setup {
+            return;
+        }
+        let Some(report) = &self.report else { return };
+        if report.groups.is_empty() {
+            return;
+        }
+        let direction = ctx.input_mut(|input| {
+            for (key, horizontal, forward) in [
+                (egui::Key::ArrowUp, false, false),
+                (egui::Key::ArrowDown, false, true),
+                (egui::Key::ArrowLeft, true, false),
+                (egui::Key::ArrowRight, true, true),
+            ] {
+                if input.consume_key(egui::Modifiers::NONE, key) {
+                    return Some((horizontal, forward));
+                }
+            }
+            None
+        });
+        let Some((horizontal, forward)) = direction else {
+            return;
+        };
+        let duplicates = self.scan_mode == ScanMode::Duplicates;
+        if duplicates && horizontal {
+            if let Some(index) = self.group {
+                let count = report.groups[index].items.len();
+                self.comparison = if forward {
+                    (self.comparison + 1).min(count - 1)
+                } else {
+                    self.comparison.saturating_sub(1)
+                };
+                self.reveal_member = Some(self.comparison);
+            }
+            return;
+        }
+        let visible = report
+            .groups
+            .iter()
+            .enumerate()
+            .filter_map(|(index, group)| {
+                (!duplicates || self.group_filter.includes(group.kind == "Exact")).then_some(index)
+            });
+        let next = match (self.group, forward) {
+            (Some(current), true) => visible.filter(|&index| index > current).next(),
+            (Some(current), false) => visible.filter(|&index| index < current).next_back(),
+            (None, true) => visible.into_iter().next(),
+            (None, false) => visible.into_iter().next_back(),
+        };
+        if let Some(index) = next {
+            let group = &report.groups[index];
+            self.group = Some(index);
+            self.comparison = (group.recommended + 1) % group.items.len();
+            self.reveal_result = Some(index);
+            if duplicates {
+                self.reveal_member = Some(self.comparison);
+            }
+        }
     }
 
     fn add_roots(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
@@ -625,6 +688,7 @@ impl App {
         egui::ScrollArea::vertical()
             .id_salt("single-file-results")
             .show_rows(ui, 50.0, report.groups.len(), |ui, rows| {
+                reveal_row(ui, &rows, self.reveal_result.take(), 50.0);
                 for index in rows {
                     let item = &report.groups[index].items[0];
                     let status = if shortcuts {
@@ -828,6 +892,8 @@ impl App {
                 .strong(),
         );
         egui::ScrollArea::vertical().id_salt("groups").show_rows(ui, 65.0, visible.len(), |ui, rows| {
+            let row = self.reveal_result.take().and_then(|index| visible.iter().position(|entry| entry.0 == index));
+            reveal_row(ui, &rows, row, 65.0);
             for row in rows {
                 let (index, group) = visible[row];
                 let representative = &group.items[group.recommended];
@@ -889,9 +955,11 @@ impl App {
             caption(ui, "Scan cancelled. These results are partial.");
         }
         ui.separator();
+        let locked = self.locked();
         egui::ScrollArea::vertical()
             .id_salt("people-results")
             .show_rows(ui, 49.0, report.groups.len(), |ui, rows| {
+                reveal_row(ui, &rows, self.reveal_result.take(), 49.0);
                 for index in rows {
                     let item = &report.groups[index].items[0];
                     ui.push_id(index, |ui| {
@@ -904,6 +972,28 @@ impl App {
                                 egui::vec2(45.0, 45.0),
                             );
                             let name = item.path.file_name().unwrap_or_default().to_string_lossy();
+                            let mut checked = self.checked.contains(&item.path);
+                            let enabled = !locked && item.snapshot.is_some();
+                            let checkbox =
+                                ui.add_enabled(enabled, egui::Checkbox::without_text(&mut checked));
+                            checkbox.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::WidgetType::Checkbox,
+                                    enabled,
+                                    checked,
+                                    format!("Select {name} for removal"),
+                                )
+                            });
+                            if checkbox
+                                .on_disabled_hover_text("Rescan to verify this image.")
+                                .changed()
+                            {
+                                if checked {
+                                    self.checked.insert(item.path.clone());
+                                } else {
+                                    self.checked.remove(&item.path);
+                                }
+                            }
                             if ui
                                 .add(
                                     egui::Button::new(name)
@@ -1172,6 +1262,7 @@ impl App {
             .id_salt("members")
             .max_height(142.0)
             .show_rows(ui, 30.0, group.items.len(), |ui, rows| {
+                reveal_row(ui, &rows, self.reveal_member.take(), 30.0);
                 for id in rows {
                     let item = &group.items[id];
                     ui.push_id(id, |ui| {
@@ -1225,9 +1316,34 @@ impl App {
     fn show_cleanup(&mut self, ui: &mut egui::Ui) {
         let Some(report) = &self.report else { return };
         let disabled = self.locked();
-        let count = self.checked.len();
         let (action, bulk) = ui
             .horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(!disabled, egui::Button::new("Select all"))
+                    .on_hover_text(
+                        "Select verified files across all scan results, including filtered groups.",
+                    )
+                    .clicked()
+                {
+                    self.checked.extend(
+                        report
+                            .groups
+                            .iter()
+                            .flat_map(|group| &group.items)
+                            .filter(|item| item.snapshot.is_some())
+                            .map(|item| item.path.clone()),
+                    );
+                }
+                if ui
+                    .add_enabled(
+                        !disabled && !self.checked.is_empty(),
+                        egui::Button::new("Clear selection"),
+                    )
+                    .clicked()
+                {
+                    self.checked.clear();
+                }
+                let count = self.checked.len();
                 let clicked = ui
                     .add_enabled(!disabled && count > 0, primary("Move to Recycle Bin"))
                     .clicked();
@@ -1247,10 +1363,11 @@ impl App {
                         "Review verified copies across all duplicate groups before recycling.",
                     )
                 };
-                let bulk = ui
-                    .add_enabled(!disabled, egui::Button::new(label))
-                    .on_hover_text(tooltip)
-                    .clicked();
+                let bulk = self.scan_mode != ScanMode::WithoutPeople
+                    && ui
+                        .add_enabled(!disabled, egui::Button::new(label))
+                        .on_hover_text(tooltip)
+                        .clicked();
                 if self.recycle.is_some() {
                     caption(ui, "Moving selected copies…");
                 } else if count == 0 {
@@ -1335,6 +1452,8 @@ impl App {
                 ui,
                 if self.scan_mode.is_shortcuts() {
                     "Review the shortcut paths below. Their target images will stay in place."
+                } else if self.scan_mode == ScanMode::WithoutPeople {
+                    "The detector can miss people. Review each selected image before recycling."
                 } else {
                     "Review the paths below. You can restore recycled files from the Recycle Bin."
                 },
@@ -1484,9 +1603,24 @@ fn draw_thumbnail(
     }
 }
 
+fn reveal_row(ui: &egui::Ui, rows: &std::ops::Range<usize>, row: Option<usize>, height: f32) {
+    if let Some(row) = row {
+        let offset = (row as f32 - rows.start as f32) * (height + ui.spacing().item_spacing.y);
+        let top = ui.max_rect().top() + offset;
+        ui.scroll_to_rect(
+            egui::Rect::from_min_size(
+                egui::pos2(ui.max_rect().left(), top),
+                egui::vec2(1.0, height),
+            ),
+            None,
+        );
+    }
+}
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.poll_workers(ctx);
+        self.navigate_results(ctx);
         let (dropped, dropping) = ctx.input(|input| {
             (
                 input
@@ -1557,11 +1691,10 @@ impl eframe::App for App {
 
         self.show_commands(ctx, frame);
 
-        if self.scan_mode != ScanMode::WithoutPeople
-            && self
-                .report
-                .as_ref()
-                .is_some_and(|report| !report.groups.is_empty())
+        if self
+            .report
+            .as_ref()
+            .is_some_and(|report| !report.groups.is_empty())
         {
             egui::TopBottomPanel::bottom("cleanup")
                 .frame(
@@ -1680,4 +1813,63 @@ fn main() -> eframe::Result<()> {
             }))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press_arrow(app: &mut App, key: egui::Key) {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ctx| app.navigate_results(ctx),
+        );
+    }
+
+    #[test]
+    fn arrow_navigation_preserves_checked_files_and_respects_group_filter() {
+        let folder = tempfile::tempdir().unwrap();
+        for name in ["a.png", "b.png"] {
+            image::RgbImage::new(32, 32)
+                .save(folder.path().join(name))
+                .unwrap();
+        }
+        let report = scan_for_review(
+            &[folder.path().into()],
+            true,
+            4,
+            Exclusions::default(),
+            None,
+            &ScanControl::default(),
+        );
+        assert_eq!(report.groups.len(), 2);
+        let checked = HashSet::from([report.groups[0].items[0].path.clone()]);
+        let mut app = App {
+            report: Some(report),
+            group: Some(0),
+            checked: checked.clone(),
+            ..Default::default()
+        };
+        press_arrow(&mut app, egui::Key::ArrowRight);
+        assert_eq!(app.comparison, 1);
+        press_arrow(&mut app, egui::Key::ArrowDown);
+        assert_eq!(app.group, Some(1));
+        app.group_filter = GroupFilter::Exact;
+        app.group = None;
+        press_arrow(&mut app, egui::Key::ArrowDown);
+        assert_eq!(app.group, Some(0));
+        press_arrow(&mut app, egui::Key::ArrowDown);
+        assert_eq!(app.group, Some(0));
+        assert_eq!(app.checked, checked);
+    }
 }
