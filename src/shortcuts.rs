@@ -289,16 +289,26 @@ mod windows_scan {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().canonicalize().unwrap();
             let target = root.join("photo.png");
-            let link = root.join("preview.lnk");
+            let links = [root.join("preview.lnk"), root.join("second.lnk")];
             fs::write(&target, b"unchanged image target").unwrap();
             let _apartment = ComApartment::initialize().unwrap();
-            write_link(&link, &target);
-            let original = fs::read(&link).unwrap();
+            let originals = links.each_ref().map(|path| {
+                write_link(path, &target);
+                fs::read(path).unwrap()
+            });
             let mut report =
                 scan_image_shortcuts(std::slice::from_ref(&root), &ScanControl::default()).unwrap();
-            let moved = recycle_items(&report.groups[0].items, None);
-            assert!(moved.moved.contains(&link), "{:?}", moved.failed);
-            assert!(!link.exists());
+            let (batch, emptied) = report.plan_shortcut_cleanup();
+            assert_eq!(batch.len(), links.len());
+            assert!(emptied.is_empty());
+            let moved = recycle_items(&batch, None);
+            assert_eq!(
+                moved.moved,
+                HashSet::from(links.clone()),
+                "{:?}",
+                moved.failed
+            );
+            assert!(links.iter().all(|path| !path.exists()));
             assert_eq!(fs::read(&target).unwrap(), b"unchanged image target");
             report.remove_moved(&moved.moved);
             assert!(report.groups.is_empty());
@@ -309,7 +319,9 @@ mod windows_scan {
                 .into_iter()
                 .filter(|item| {
                     let original = item.original_path();
-                    original.file_name() == link.file_name()
+                    links
+                        .iter()
+                        .any(|path| path.file_name() == original.file_name())
                         && original
                             .parent()
                             .and_then(|dir| dir.canonicalize().ok())
@@ -317,9 +329,11 @@ mod windows_scan {
                             == Some(&root)
                 })
                 .collect();
-            assert_eq!(entries.len(), 1);
+            assert_eq!(entries.len(), links.len());
             trash::os_limited::restore_all(entries).unwrap();
-            assert_eq!(fs::read(link).unwrap(), original);
+            for (link, original) in links.iter().zip(originals) {
+                assert_eq!(fs::read(link).unwrap(), original);
+            }
         }
 
         #[test]

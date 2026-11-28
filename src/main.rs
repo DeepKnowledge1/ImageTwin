@@ -1174,10 +1174,25 @@ impl App {
         let Some(report) = &self.report else { return };
         let disabled = self.locked();
         let count = self.checked.len();
-        let action = ui
+        let (action, bulk) = ui
             .horizontal_wrapped(|ui| {
                 let clicked = ui
                     .add_enabled(!disabled && count > 0, primary("Move to Recycle Bin"))
+                    .clicked();
+                let (label, tooltip) = if self.scan_mode.is_shortcuts() {
+                    (
+                        "Recycle all shortcuts",
+                        "Review all verified shortcuts. Their target images will stay in place.",
+                    )
+                } else {
+                    (
+                        "Recycle duplicates, keep recommended",
+                        "Review verified copies across all duplicate groups before recycling.",
+                    )
+                };
+                let bulk = ui
+                    .add_enabled(!disabled, egui::Button::new(label))
+                    .on_hover_text(tooltip)
                     .clicked();
                 if self.recycle.is_some() {
                     caption(ui, "Moving selected copies…");
@@ -1193,11 +1208,30 @@ impl App {
                 } else {
                     ui.label(RichText::new(format!("{count} selected")).strong());
                 }
-                clicked
+                (clicked, bulk)
             })
             .inner;
-        if action {
-            let (items, emptied_groups) = report.plan_removal(&self.checked);
+        if action || bulk {
+            let (items, emptied_groups) = if bulk {
+                if self.scan_mode.is_shortcuts() {
+                    report.plan_shortcut_cleanup()
+                } else {
+                    report.plan_recommended_cleanup()
+                }
+            } else {
+                report.plan_removal(&self.checked)
+            };
+            if bulk && (items.is_empty() || !emptied_groups.is_empty()) {
+                self.status = if self.scan_mode.is_shortcuts() {
+                    "No verified shortcuts are available to recycle.".into()
+                } else {
+                    "No verified copies can be recycled while keeping every recommendation.".into()
+                };
+                return;
+            }
+            if bulk {
+                self.status.clear();
+            }
             let emptied_groups = emptied_groups
                 .into_iter()
                 .map(|index| &report.groups[index])
@@ -1236,7 +1270,11 @@ impl App {
             title(ui, &format!("Move {count} {noun} to the Recycle Bin?"));
             caption(
                 ui,
-                "Review the paths below. You can restore recycled files from the Recycle Bin.",
+                if self.scan_mode.is_shortcuts() {
+                    "Review the shortcut paths below. Their target images will stay in place."
+                } else {
+                    "Review the paths below. You can restore recycled files from the Recycle Bin."
+                },
             );
             let warning_count = confirmation.emptied_groups.len();
             if warning_count > 0 {
