@@ -1,6 +1,6 @@
 use crate::{
     excluded_path, image_dimensions, open_image, supported, Exclusions, Group, Item, Report,
-    ScanControl,
+    ScanControl, Snapshot,
 };
 use image::{imageops::FilterType, DynamicImage};
 use std::{collections::HashSet, io::Cursor, path::PathBuf, sync::atomic::Ordering};
@@ -144,12 +144,19 @@ fn scan(
             }
             let result = (|| -> TractResult<_> {
                 let bytes = entry.metadata()?.len();
+                let ready = || control.ready();
+                let before = Snapshot::capture(&path, bytes, &ready).ok();
                 let image = open_image(&path)?;
                 let has_person = detect(&image)?;
-                Ok((has_person, bytes, (image.width(), image.height())))
+                let snapshot = before.filter(|before| {
+                    !has_person
+                        && Snapshot::capture(&path, bytes, &ready)
+                            .is_ok_and(|after| &after == before)
+                });
+                Ok((has_person, bytes, (image.width(), image.height()), snapshot))
             })();
             match result {
-                Ok((has_person, bytes, dimensions)) => {
+                Ok((has_person, bytes, dimensions, snapshot)) => {
                     report.discovered += 1;
                     control.scanned.fetch_add(1, Ordering::Relaxed);
                     if !has_person {
@@ -160,7 +167,7 @@ fn scan(
                                 path,
                                 bytes,
                                 dimensions: Some(dimensions),
-                                snapshot: None,
+                                snapshot,
                                 modified: None,
                             }],
                         });
@@ -212,6 +219,28 @@ mod tests {
     }
 
     #[test]
+    fn a_candidate_changed_during_detection_cannot_be_recycled() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("candidate.png");
+        image::RgbImage::new(40, 20).save(&path).unwrap();
+        let report = scan(
+            &[folder.path().to_owned()],
+            Exclusions::default(),
+            &ScanControl::default(),
+            |_| {
+                std::fs::write(&path, b"changed during detection").unwrap();
+                Ok(false)
+            },
+        );
+        let candidate = &report.groups[0].items[0];
+        assert!(candidate.snapshot.is_none());
+        assert!(report
+            .plan_removal(&HashSet::from([candidate.path.clone()]))
+            .0
+            .is_empty());
+    }
+
+    #[test]
     fn only_valid_images_without_detections_appear() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path();
@@ -238,6 +267,6 @@ mod tests {
             result.groups[0].items[0].path.file_name().unwrap(),
             "candidate.png"
         );
-        assert!(result.groups[0].items[0].snapshot.is_none());
+        assert!(result.groups[0].items[0].snapshot.is_some());
     }
 }

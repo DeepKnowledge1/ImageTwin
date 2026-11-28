@@ -218,7 +218,12 @@ try {
     if (!(Test-Path (Join-Path $fixture 'photo.png')) -or !(Test-Path (Join-Path $fixture 'photo-copy.png'))) {
         throw 'Cancelling bulk recycling should leave both disposable files in place.'
     }
-    Activate-AppControl (Find-AppControl 'Select photo-copy.png for removal')
+    Activate-AppControl (Find-AppButton 'Select all')
+    Find-AppControl '2 selected' | Out-Null
+    Activate-AppControl (Find-AppButton 'Clear selection')
+    Find-AppButton 'Move to Recycle Bin' $false | Out-Null
+    Activate-AppControl (Find-AppButton 'Select all')
+    Activate-AppControl (Find-AppControl 'Select photo.png for removal')
     Find-AppControl '1 selected' | Out-Null
     Activate-AppControl (Find-AppButton 'Move to Recycle Bin')
     Find-AppControl 'Move 1 file to the Recycle Bin?' | Out-Null
@@ -250,12 +255,58 @@ $truncated = [byte[]]::new(24)
 [Array]::Copy($bytes, $truncated, $truncated.Length)
 $damaged = Join-Path $fixture 'damaged.png'
 [IO.File]::WriteAllBytes($damaged, $truncated)
+$kept = Join-Path $fixture 'keep-damaged.png'
+[IO.File]::WriteAllBytes($kept, $truncated)
+$keptHash = (Get-FileHash -LiteralPath $kept).Hash
 Activate-AppControl (Find-AppButton 'Find damaged images')
+Activate-AppControl (Find-AppButton 'Select all')
+Find-AppControl '2 selected' | Out-Null
+Activate-AppControl (Find-AppControl 'Select keep-damaged.png for removal')
+Find-AppControl '1 selected' | Out-Null
+Activate-AppControl (Find-AppButton 'Move to Recycle Bin')
+Find-AppControl 'Move 1 file to the Recycle Bin?' | Out-Null
+Activate-AppControl (Find-AppButton 'Confirm recycling')
+Find-Control $root { param($element) $element.Current.Name -like '1 moved to the Recycle Bin*0 failed' } | Out-Null
+if ((Test-Path -LiteralPath $damaged) -or (Get-FileHash -LiteralPath $kept).Hash -ne $keptHash) {
+    throw 'Partial selection should recycle the selected damaged file and preserve the unchecked file.'
+}
 Activate-AppControl (Find-AppButton 'Recycle all flagged images')
 Find-AppControl 'Move 1 file to the Recycle Bin?' | Out-Null
 Activate-AppControl (Find-AppButton 'Confirm recycling')
 Find-AppControl 'No damaged images detected' | Out-Null
-if ((Test-Path -LiteralPath $damaged) -or (Get-FileHash -LiteralPath $healthy).Hash -ne $healthyHash) {
+if ((Test-Path -LiteralPath $kept) -or (Get-FileHash -LiteralPath $healthy).Hash -ne $healthyHash) {
     throw 'Bulk damaged-image recycling did not preserve the healthy image.'
 }
 Write-Host 'Damaged image detection, bulk confirmation and healthy-image preservation verified.'
+
+$healthyBackup = Join-Path $fixtureParent 'healthy-preserved.png'
+Move-Item -LiteralPath $healthy -Destination $healthyBackup -Force
+try {
+    $blank = [Drawing.Bitmap]::new(200, 120)
+    $graphics = [Drawing.Graphics]::FromImage($blank)
+    try {
+        $graphics.Clear([Drawing.Color]::FromArgb(100, 130, 160))
+        $blank.Save((Join-Path $fixture 'keep-blank.png'), [Drawing.Imaging.ImageFormat]::Png)
+    } finally {
+        $graphics.Dispose()
+        $blank.Dispose()
+    }
+    $keepBlank = Join-Path $fixture 'keep-blank.png'
+    $removeBlank = Join-Path $fixture 'remove-blank.png'
+    Copy-Item -LiteralPath $keepBlank -Destination $removeBlank
+    $keepBlankHash = (Get-FileHash -LiteralPath $keepBlank).Hash
+    Activate-AppControl (Find-AppButton 'Find images without people')
+    Activate-AppControl (Find-AppButton 'Select all')
+    Find-AppControl '2 selected' | Out-Null
+    Activate-AppControl (Find-AppControl 'Select keep-blank.png for removal')
+    Find-AppControl '1 selected' | Out-Null
+    Activate-AppControl (Find-AppButton 'Move to Recycle Bin')
+    Find-AppControl 'Move 1 file to the Recycle Bin?' | Out-Null
+    Activate-AppControl (Find-AppButton 'Confirm recycling')
+    Find-Control $root { param($element) $element.Current.Name -like '1 moved to the Recycle Bin*0 failed' } | Out-Null
+    if ((Test-Path -LiteralPath $removeBlank) -or (Get-FileHash -LiteralPath $keepBlank).Hash -ne $keepBlankHash) {
+        throw 'Partial selection should preserve the unchecked person-detection candidate.'
+    }
+} finally {
+    Move-Item -LiteralPath $healthyBackup -Destination $healthy -Force
+}
