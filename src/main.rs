@@ -1383,8 +1383,8 @@ impl App {
                     )
                 } else {
                     (
-                        "Recycle duplicates, keep recommended",
-                        "Review verified copies across all duplicate groups before recycling.",
+                        "Recycle exact duplicates, keep recommended",
+                        "Review verified exact copies while keeping every group recommendation.",
                     )
                 };
                 let bulk = self.scan_mode != ScanMode::WithoutPeople
@@ -1429,7 +1429,8 @@ impl App {
                 } else if self.scan_mode == ScanMode::Damaged {
                     "No verified flagged images are available to recycle.".into()
                 } else {
-                    "No verified copies can be recycled while keeping every recommendation.".into()
+                    "No verified exact copies can be recycled while keeping every recommendation."
+                        .into()
                 };
                 return;
             }

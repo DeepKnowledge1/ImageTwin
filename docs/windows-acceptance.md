@@ -10,6 +10,16 @@ Use disposable files for tests covering a write-locked file, a hard link, a file
 
 The Windows removal path holds directory handles that deny competing opens for writes and deletion, rejects reparse points on the guarded path and refuses files with more than one hard link at verification. The scanner canonicalizes paths, so a link encountered before canonicalization can leave the canonical destination eligible for review. The Shell operation still requires delete sharing for the selected file and consumes a path. Windows CI rejected an ordinary leaf rename at the handoff with a sharing violation. An identity guarantee across the path-based Shell handoff remains unverified. Drive-letter rebinding and external changes to unselected survivors are also outside these guards. These limitations keep both releases at NO-GO.
 
+### Recycle Bin refusal regression
+
+Run the fixture in an interactive disposable Windows VM on a newly attached fixed NTFS test volume. Create an empty test folder on that volume. In Recycle Bin **Properties**, select only the test volume and enable immediate removal. Run the fixture below. Repeat with immediate removal turned off and the test volume's custom size set to 1 MB. The test creates a fresh 4 MiB file, invokes the actual recycler, and requires a refusal and byte-identical source contents. Record the volume setting and test output for each run.
+
+```powershell
+$env:IMAGETWIN_DISPOSABLE_BIN_FIXTURE = 'R:\imagetwin-bin-test'
+cargo test --locked --release --lib unavailable_recycle_bin_preserves_original -- --ignored --nocapture
+Remove-Item Env:IMAGETWIN_DISPOSABLE_BIN_FIXTURE
+```
+
 ## Reassigned shortcut drive
 
 1. In a disposable Windows VM with D: and G: free, create and attach a small VHDX in Disk Management. Initialize it, format a simple NTFS volume, and assign D:. Create `D:\photos\犬-é.png` and copy a valid image into that path.

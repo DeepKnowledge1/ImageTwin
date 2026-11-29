@@ -264,7 +264,7 @@ impl Report {
         (items, emptied)
     }
 
-    /// Keep every group's recommendation, even when that path appears in another group.
+    /// Recycle exact copies while keeping recommendations from every overlapping group.
     pub fn plan_recommended_cleanup(&self) -> (Vec<Item>, Vec<usize>) {
         let recommended: HashSet<_> = self
             .groups
@@ -275,7 +275,7 @@ impl Report {
         let selected = self
             .groups
             .iter()
-            .filter(|group| group.items.len() > 1)
+            .filter(|group| group.kind == "Exact" && group.items.len() > 1)
             .flat_map(|group| &group.items)
             .filter(|item| item.snapshot.is_some() && !recommended.contains(&item.path))
             .map(|item| item.path.clone())
@@ -392,6 +392,20 @@ mod tests {
         }
         let (batch, emptied) = report.plan_recommended_cleanup();
         assert!(batch.is_empty());
+        assert!(emptied.is_empty());
+    }
+
+    #[test]
+    fn bulk_cleanup_excludes_visual_only_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut report = fixtures(dir.path());
+        let visual_only = report.groups[0].items.pop().unwrap();
+        report.groups[0].recommended = 0;
+        report.groups[1].recommended = 0;
+        let (batch, emptied) = report.plan_recommended_cleanup();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].path, report.groups[0].items[1].path);
+        assert!(batch.iter().all(|item| item.path != visual_only.path));
         assert!(emptied.is_empty());
     }
 
@@ -604,6 +618,43 @@ mod tests {
         });
         assert!(result.failed[0].1.contains("multiply linked"));
         assert!(item.path.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires a disposable fixed NTFS volume with recycling disabled or a 1 MiB bin quota"]
+    fn unavailable_recycle_bin_preserves_original() {
+        let root = std::env::var_os("IMAGETWIN_DISPOSABLE_BIN_FIXTURE").expect(
+            "Set IMAGETWIN_DISPOSABLE_BIN_FIXTURE to a directory on the configured test volume",
+        );
+        let dir = tempfile::tempdir_in(root).unwrap();
+        let path = dir
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("recycle-fixture.bin");
+        let bytes = vec![0x5a; 4 * 1024 * 1024];
+        fs::write(&path, &bytes).unwrap();
+        // Ensure the path is eligible so a refusal cannot come from the drive/path guard.
+        drop(guard_parents(&path).expect("fixture must be on a fixed local drive"));
+        let size = bytes.len() as u64;
+        let item = Item {
+            snapshot: Some(Snapshot::capture(&path, size, &|| true).unwrap()),
+            path: path.clone(),
+            bytes: size,
+            dimensions: None,
+            modified: None,
+        };
+        let result = recycle_items(&[item], None);
+        assert_eq!(
+            fs::read(&path).ok().as_deref(),
+            Some(bytes.as_slice()),
+            "The original was removed or altered when recycling was unavailable"
+        );
+        assert!(result.moved.is_empty(), "Reported a successful move");
+        assert_eq!(result.failed.len(), 1);
+        assert_eq!(result.failed[0].0, path);
+        eprintln!("Recycle refused: {}", result.failed[0].1);
     }
 
     #[cfg(windows)]
