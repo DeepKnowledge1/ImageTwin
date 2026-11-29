@@ -622,7 +622,20 @@ impl App {
                                 },
                             );
                         });
-                        if total > 0 && phase != "Preparing comparison" {
+                        if phase == "Preparing comparison" {
+                            let total = self.control.review_total.load(Ordering::Relaxed);
+                            let done = self.control.review_completed.load(Ordering::Relaxed);
+                            if total > 0 {
+                                ui.add(
+                                    egui::ProgressBar::new(
+                                        (done as f32 / total as f32).clamp(0.0, 1.0),
+                                    )
+                                    .fill(ACCENT)
+                                    .desired_height(10.0),
+                                );
+                                caption(ui, format!("{done} of {total} files prepared for review"));
+                            }
+                        } else if total > 0 {
                             let fraction = (done as f32 / total as f32).clamp(0.0, 1.0);
                             ui.add(
                                 egui::ProgressBar::new(fraction)
