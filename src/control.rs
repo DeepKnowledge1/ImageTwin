@@ -20,6 +20,8 @@ pub struct ScanControl {
     pub scanned: AtomicUsize,
     pub skipped: AtomicUsize,
     pub found: AtomicUsize,
+    pub review_completed: AtomicUsize,
+    pub review_total: AtomicUsize,
     phase: AtomicUsize,
 }
 

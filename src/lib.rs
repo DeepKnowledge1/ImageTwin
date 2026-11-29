@@ -378,31 +378,7 @@ fn run_scan(
         );
     }
     if review && ready() {
-        control.set_phase(3);
-        let mut prepared = HashMap::new();
-        for item in report.groups.iter_mut().flat_map(|group| &mut group.items) {
-            if !ready() {
-                break;
-            }
-            let (dimensions, snapshot) = prepared.entry(item.path.clone()).or_insert_with(|| {
-                let now = std::fs::metadata(&item.path)
-                    .ok()
-                    .and_then(|metadata| metadata.modified().ok());
-                let snapshot = if item.snapshot.is_some() {
-                    item.snapshot.clone()
-                } else if now.is_some() && now == item.modified {
-                    Snapshot::capture(&item.path, item.bytes, &ready).ok()
-                } else {
-                    None
-                };
-                (
-                    item.dimensions.or_else(|| image_dimensions(&item.path)),
-                    snapshot,
-                )
-            });
-            item.dimensions = *dimensions;
-            item.snapshot = snapshot.clone();
-        }
+        prepare_review(&mut report.groups, control, &ready);
     }
     report.groups.sort_unstable_by(|a, b| {
         a.kind
@@ -411,6 +387,50 @@ fn run_scan(
     });
     report.cancelled = !ready();
     report
+}
+
+fn prepare_review(groups: &mut [Group], control: &ScanControl, ready: &(impl Fn() -> bool + Sync)) {
+    // Groups are emitted in exact-first order, so reuse an existing exact snapshot
+    // when the same path also belongs to a visual group.
+    let mut seen = HashSet::new();
+    let items: Vec<_> = groups
+        .iter()
+        .flat_map(|group| &group.items)
+        .filter(|item| seen.insert(&item.path))
+        .collect();
+    drop(seen);
+    if items.is_empty() {
+        return;
+    }
+    control.review_total.store(items.len(), Ordering::Relaxed);
+    control.set_phase(3);
+    let prepare = |item: &&Item| {
+        if !ready() {
+            return None;
+        }
+        let snapshot = item.snapshot.clone().or_else(|| {
+            let now = std::fs::metadata(&item.path).ok()?.modified().ok()?;
+            (Some(now) == item.modified)
+                .then(|| Snapshot::capture(&item.path, item.bytes, ready).ok())
+                .flatten()
+        });
+        let dimensions = item.dimensions.or_else(|| image_dimensions(&item.path));
+        control.review_completed.fetch_add(1, Ordering::Relaxed);
+        Some((item.path.clone(), (dimensions, snapshot)))
+    };
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(std::thread::available_parallelism().map_or(1, |threads| threads.get().min(4)))
+        .build();
+    let prepared: HashMap<_, _> = match pool {
+        Ok(pool) => pool.install(|| items.par_iter().filter_map(prepare).collect()),
+        Err(_) => items.iter().filter_map(prepare).collect(),
+    };
+    for item in groups.iter_mut().flat_map(|group| &mut group.items) {
+        if let Some((dimensions, snapshot)) = prepared.get(&item.path) {
+            item.dimensions = *dimensions;
+            item.snapshot = snapshot.clone();
+        }
+    }
 }
 
 type HashedItem<'a> = (&'a Item, Option<Snapshot>);
@@ -597,6 +617,33 @@ fn group_visual(
 #[cfg(test)]
 mod cancelled_review_tests {
     use super::*;
+
+    #[test]
+    fn review_progress_counts_each_path_once_across_exact_and_visual_groups() {
+        let directory = tempfile::tempdir().unwrap();
+        for name in ["a.png", "b.png"] {
+            image::RgbImage::new(32, 32)
+                .save(directory.path().join(name))
+                .unwrap();
+        }
+        let control = ScanControl::default();
+        let report = scan_for_review(
+            &[directory.path().to_owned()],
+            true,
+            4,
+            Exclusions::default(),
+            None,
+            &control,
+        );
+        assert_eq!(report.groups.len(), 2);
+        assert_eq!(control.review_total.load(Ordering::Relaxed), 2);
+        assert_eq!(control.review_completed.load(Ordering::Relaxed), 2);
+        assert!(report
+            .groups
+            .iter()
+            .flat_map(|group| &group.items)
+            .all(|item| item.snapshot.is_some() && item.dimensions == Some((32, 32))));
+    }
 
     #[test]
     fn completed_exact_hashes_retain_snapshots_after_cancellation() {
