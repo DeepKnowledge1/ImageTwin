@@ -88,6 +88,16 @@ impl GroupFilter {
             Self::Visual => !exact,
         }
     }
+
+    fn selectable_paths(self, report: &Report) -> impl Iterator<Item = &PathBuf> {
+        report
+            .groups
+            .iter()
+            .filter(move |group| self.includes(group.kind == "Exact"))
+            .flat_map(|group| &group.items)
+            .filter(|item| item.snapshot.is_some())
+            .map(|item| &item.path)
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -1336,14 +1346,17 @@ impl App {
                     )
                     .clicked()
                 {
-                    self.checked.extend(
-                        report
-                            .groups
-                            .iter()
-                            .flat_map(|group| &group.items)
-                            .filter(|item| item.snapshot.is_some())
-                            .map(|item| item.path.clone()),
-                    );
+                    self.checked
+                        .extend(GroupFilter::All.selectable_paths(report).cloned());
+                }
+                if self.scan_mode == ScanMode::Duplicates
+                    && self.group_filter != GroupFilter::All
+                    && ui
+                        .add_enabled(!disabled, egui::Button::new("Select visible results"))
+                        .on_hover_text("Replace the selection with verified files matching the current filter.")
+                        .clicked()
+                {
+                    self.checked = self.group_filter.selectable_paths(report).cloned().collect();
                 }
                 if ui
                     .add_enabled(
@@ -1845,6 +1858,41 @@ mod tests {
             },
             |ctx| app.navigate_results(ctx),
         );
+    }
+
+    #[test]
+    fn visible_selection_replaces_hidden_files_and_excludes_unverified_paths() {
+        let folder = tempfile::tempdir().unwrap();
+        for (name, side) in [("a.png", 32), ("b.png", 32), ("c.png", 64), ("d.png", 64)] {
+            image::RgbImage::new(side, side)
+                .save(folder.path().join(name))
+                .unwrap();
+        }
+        let mut report = scan_for_review(
+            &[folder.path().into()],
+            false,
+            4,
+            Exclusions::default(),
+            None,
+            &ScanControl::default(),
+        );
+        assert_eq!(report.groups.len(), 2);
+        report.groups[1].kind = "Visual candidate";
+        report.groups[0].items[1].snapshot = None;
+        let mut checked: HashSet<_> = GroupFilter::All
+            .selectable_paths(&report)
+            .cloned()
+            .collect();
+        assert_eq!(checked.len(), 3);
+        checked = GroupFilter::Exact
+            .selectable_paths(&report)
+            .cloned()
+            .collect();
+        assert_eq!(
+            checked,
+            HashSet::from([report.groups[0].items[0].path.clone()])
+        );
+        assert_eq!(GroupFilter::Visual.selectable_paths(&report).count(), 2);
     }
 
     #[test]

@@ -76,7 +76,7 @@ Visit the [GitHub Releases page](https://github.com/DeepKnowledge1/ImageTwin/rel
 
 ### Select and review results
 
-Use **Select all** to check every verified file in the current scan, including duplicate groups hidden by the filter. Uncheck the files you want to keep, or use **Clear selection** to start over. Choose **Move to Recycle Bin** to review and confirm the remaining selection.
+Use **Select all** to check every verified file in the current scan, including duplicate groups hidden by the filter. With **Exact** or **Visual** active, **Select visible results** replaces the selection with verified files matching that filter. Uncheck the files you want to keep, or use **Clear selection** to start over. Choose **Move to Recycle Bin** to review and confirm the remaining selection.
 
 Use **Up** and **Down** to move through results. In duplicate groups, use **Left** and **Right** to browse individual copies. Arrow keys leave the checked files as they are.
 
