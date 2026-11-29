@@ -216,7 +216,7 @@ try {
     Activate-AppControl (Find-AppButton 'Cancel')
     Activate-AppControl (Find-AppButton 'Clear group selection')
     Find-AppButton 'Move to Recycle Bin' $false | Out-Null
-    Activate-AppControl (Find-AppButton 'Recycle duplicates, keep recommended')
+    Activate-AppControl (Find-AppButton 'Recycle exact duplicates, keep recommended')
     Find-AppControl 'Move 1 file to the Recycle Bin?' | Out-Null
     Find-AppButton 'Confirm recycling' | Out-Null
     Activate-AppControl (Find-AppButton 'Cancel')
