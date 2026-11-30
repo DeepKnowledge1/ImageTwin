@@ -521,6 +521,20 @@ mod tests {
         assert!(selected.iter().all(|item| item.path.exists()));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn verified_survivor_is_locked_until_the_batch_releases_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = fixtures(dir.path());
+        let keeper = &report.groups[0].items[0];
+        let renamed = dir.path().join("renamed-keeper.bmp");
+        let guard = guard_survivor(keeper).unwrap();
+        assert!(fs::rename(&keeper.path, &renamed).is_err());
+        assert!(OpenOptions::new().write(true).open(&keeper.path).is_err());
+        drop(guard);
+        fs::rename(&keeper.path, &renamed).unwrap();
+    }
+
     #[test]
     fn partial_removal_updates_overlapping_groups_and_cache() {
         let dir = tempfile::tempdir().unwrap();

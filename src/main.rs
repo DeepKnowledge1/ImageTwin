@@ -208,18 +208,19 @@ impl App {
             }
             return;
         }
-        let visible = report
-            .groups
-            .iter()
-            .enumerate()
-            .filter_map(|(index, group)| {
-                (!duplicates || self.group_filter.includes(group.kind == "Exact")).then_some(index)
-            });
-        let next = match (self.group, forward) {
-            (Some(current), true) => visible.filter(|&index| index > current).next(),
-            (Some(current), false) => visible.filter(|&index| index < current).next_back(),
-            (None, true) => visible.into_iter().next(),
-            (None, false) => visible.into_iter().next_back(),
+        let count = report.groups.len();
+        let visible = |&index: &usize| {
+            !duplicates
+                || self
+                    .group_filter
+                    .includes(report.groups[index].kind == "Exact")
+        };
+        let next = if forward {
+            let start = self.group.map_or(0, |current| current + 1);
+            (start..count).find(visible)
+        } else {
+            let end = self.group.unwrap_or(count);
+            (0..end).rfind(visible)
         };
         if let Some(index) = next {
             let group = &report.groups[index];
