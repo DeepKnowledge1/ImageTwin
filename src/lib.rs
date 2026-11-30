@@ -10,7 +10,7 @@ pub use people::{scan_without_people, NO_PERSON};
 pub use shortcuts::scan_image_shortcuts;
 pub use shortcuts::{ShortcutTarget, TargetStatus, IMAGE_SHORTCUT};
 mod visual;
-pub use review::{recycle_items, Removal, Snapshot};
+pub use review::{recycle_items, recycle_review_batch, Removal, Snapshot};
 
 pub use control::ScanControl;
 pub use visual::open_image;
@@ -550,7 +550,6 @@ fn group_visual(
             Ok(pool) => pool.install(|| batch.par_iter().map(compute).collect()),
             Err(_) => batch.iter().map(compute).collect(),
         };
-        drop(cache_lookup);
         let mut updates = Vec::new();
         for (offset, (signature, stamp, hit)) in signatures.into_iter().enumerate() {
             if !ready() {
