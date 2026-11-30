@@ -917,12 +917,14 @@ impl App {
                 }
             }
         });
-        let visible: Vec<_> = report
-            .groups
-            .iter()
-            .enumerate()
-            .filter(|(_, group)| self.group_filter.includes(group.kind == "Exact"))
-            .collect();
+        // Scan reports are sorted by kind. Recycle removes groups in place,
+        // so the exact and visual groups remain contiguous.
+        let exact_end = || report.groups.partition_point(|group| group.kind == "Exact");
+        let visible = match self.group_filter {
+            GroupFilter::All => 0..report.groups.len(),
+            GroupFilter::Exact => 0..exact_end(),
+            GroupFilter::Visual => exact_end()..report.groups.len(),
+        };
         if visible.is_empty() {
             caption(ui, "No groups match this filter.");
             return;
@@ -935,10 +937,11 @@ impl App {
                 .strong(),
         );
         egui::ScrollArea::vertical().id_salt("groups").show_rows(ui, 65.0, visible.len(), |ui, rows| {
-            let row = self.reveal_result.take().and_then(|index| visible.iter().position(|entry| entry.0 == index));
+            let row = self.reveal_result.take().and_then(|index| visible.contains(&index).then(|| index - visible.start));
             reveal_row(ui, &rows, row, 65.0);
             for row in rows {
-                let (index, group) = visible[row];
+                let index = visible.start + row;
+                let group = &report.groups[index];
                 let representative = &group.items[group.recommended];
                 let savings = group.items.iter().map(|item| item.bytes).sum::<u64>()
                     .saturating_sub(representative.bytes);
