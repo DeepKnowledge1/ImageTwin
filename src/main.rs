@@ -606,7 +606,14 @@ impl App {
                         let skipped = self.control.skipped.load(Ordering::Relaxed);
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(scanned.to_string()).size(24.0).strong());
-                            caption(ui, "scanned");
+                            caption(
+                                ui,
+                                if self.scan_mode == ScanMode::Duplicates {
+                                    "discovered"
+                                } else {
+                                    "scanned"
+                                },
+                            );
                             ui.add_space(12.0);
                             ui.label(RichText::new(skipped.to_string()).size(24.0).strong());
                             caption(ui, "skipped");

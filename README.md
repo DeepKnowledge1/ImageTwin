@@ -8,16 +8,14 @@
 
 Find duplicate photos, discover visual lookalikes, clean up image shortcuts,<br>and review photos without detected people — all from one Windows desktop app.
 
-[![Download ImageTwin](https://img.shields.io/badge/Download-ImageTwin-2563EB?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/DeepKnowledge1/ImageTwin/releases/latest)
-[![All releases](https://img.shields.io/badge/View-Releases-24292F?style=for-the-badge&logo=github)](https://github.com/DeepKnowledge1/ImageTwin/releases)
+[Build from source](#-for-developers) · [Published releases](https://github.com/DeepKnowledge1/ImageTwin/releases)
 
-[![Release](https://img.shields.io/github/v/release/DeepKnowledge1/ImageTwin?color=2563eb&label=release)](https://github.com/DeepKnowledge1/ImageTwin/releases)
 ![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D4)
 ![Rust](https://img.shields.io/badge/built%20with-Rust-DEA584?logo=rust&logoColor=white)
-![Privacy](https://img.shields.io/badge/scanning-100%25%20offline-16836B)
+![Privacy](https://img.shields.io/badge/image%20analysis-local-16836B)
 [![Issues](https://img.shields.io/github/issues/DeepKnowledge1/ImageTwin)](https://github.com/DeepKnowledge1/ImageTwin/issues)
 
-[Features](#-four-ways-to-find-image-clutter) · [Get started](#-get-started) · [Safety](#-your-files-your-decision) · [Performance](#-engineered-for-efficiency) · [Developers](#-for-developers)
+[Features](#-what-imagetwin-can-find) · [Get started](#-get-started) · [Safety](#-your-files-your-decision) · [Performance](#-engineered-for-efficiency) · [Developers](#-for-developers)
 
 </div>
 
@@ -61,7 +59,9 @@ The same photo in multiple folders. Near-identical exports. Broken shortcuts. Im
 
 ## 🚀 Get started
 
-Visit the [GitHub Releases page](https://github.com/DeepKnowledge1/ImageTwin/releases) and choose a published Windows x64 MSI installer or EXE, if available. If no release has been published yet, see the developer build instructions below.
+ImageTwin’s desktop build targets Windows x64 and requires Direct3D 12. The beta package is staged for validation. To try the current code, use the [source build instructions](#-for-developers) and work with disposable copies of your photos. [Windows acceptance checklist](docs/windows-acceptance.md)
+
+**Supported files.** ImageTwin discovers JPEG, PNG, BMP, TIFF, WebP, GIF, and ICO. HEIC, AVIF, camera RAW, and JPEG XL are outside the current scan set. Modes that decode images have a 12,000-pixel limit per axis and a 96 MiB decoded-size limit. Exact scans compare file contents.
 
 <table>
 <tr>
@@ -97,7 +97,7 @@ Choose **Find damaged images** to check supported files for decoding errors. Rev
 | Shortcut protection | Recycling a shortcut leaves its target image in place. |
 
 > [!IMPORTANT]
-> Visual matches are candidates, not proof that images are interchangeable. Person detection can miss small or partly hidden people. Review results before recycling and maintain backups of important files.
+> Review visual matches, **No person detected**, and **Possibly damaged** results individually. The detector can miss people, and a file that fails to decode can still open in another viewer. Keep a separate backup of important photos. Recovery depends on the file reaching and remaining in the Recycle Bin. Disabled-bin, over-quota, and final Shell handoff behavior remain release validation items.
 
 ## ⚙️ Engineered for efficiency
 
@@ -207,7 +207,7 @@ Found a bug or have an idea? [Open an issue](https://github.com/DeepKnowledge1/I
 
 **Find the twins. Keep the best.**
 
-[Download](https://github.com/DeepKnowledge1/ImageTwin/releases) · [Report an issue](https://github.com/DeepKnowledge1/ImageTwin/issues) · [Source code](https://github.com/DeepKnowledge1/ImageTwin)
+[Published releases](https://github.com/DeepKnowledge1/ImageTwin/releases) · [Report an issue](https://github.com/DeepKnowledge1/ImageTwin/issues) · [Source code](https://github.com/DeepKnowledge1/ImageTwin)
 
 If ImageTwin helps you, consider giving the project a ⭐ on GitHub.
 
