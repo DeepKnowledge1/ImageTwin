@@ -1,7 +1,9 @@
 use crate::{open_image, supported, Group, Item, Report, ScanControl, Snapshot};
 use image::ImageError;
+use rayon::prelude::*;
 use std::{
     collections::HashSet,
+    fs::Metadata,
     io::ErrorKind,
     path::{Path, PathBuf},
     sync::atomic::Ordering,
@@ -25,6 +27,42 @@ pub fn scan_damaged_images(roots: &[PathBuf], control: &ScanControl) -> Report {
     let mut report = Report::default();
     let mut seen = HashSet::new();
     let ready = || control.ready();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(std::thread::available_parallelism().map_or(1, |threads| threads.get().min(4)))
+        .build()
+        .ok();
+    let mut batch = Vec::with_capacity(64);
+    let check = |(path, metadata): (PathBuf, Metadata)| {
+        if !ready() {
+            return None;
+        }
+        control.scanned.fetch_add(1, Ordering::Relaxed);
+        Some(check_image(path, metadata, control))
+    };
+    let flush = |batch: &mut Vec<(PathBuf, Metadata)>, report: &mut Report| {
+        if batch.is_empty() {
+            return;
+        }
+        let checked: Vec<_> = match &pool {
+            Some(pool) => pool.install(|| batch.par_drain(..).filter_map(check).collect()),
+            None => batch.drain(..).filter_map(check).collect(),
+        };
+        report.discovered += checked.len();
+        for result in checked {
+            match result {
+                Ok(Some((item, reason))) => {
+                    report.damaged.insert(item.path.clone(), reason);
+                    report.groups.push(Group {
+                        kind: DAMAGED_IMAGE,
+                        recommended: 0,
+                        items: vec![item],
+                    });
+                }
+                Ok(None) => {}
+                Err(()) => report.errors += 1,
+            }
+        }
+    };
     control.set_phase(6);
     'roots: for root in roots {
         for entry in WalkDir::new(root).follow_links(false) {
@@ -45,49 +83,51 @@ pub fn scan_damaged_images(roots: &[PathBuf], control: &ScanControl) -> Report {
             if !seen.insert(path.clone()) {
                 continue;
             }
-            report.discovered += 1;
-            control.scanned.fetch_add(1, Ordering::Relaxed);
-            match damage_reason(&path) {
-                Ok(None) => {}
-                Err(_) => report.errors += 1,
-                Ok(Some(reason)) => {
-                    let bytes = metadata.len();
-                    let snapshot = Snapshot::capture(&path, bytes, &ready)
-                        .ok()
-                        .filter(|before| {
-                            ready()
-                                && damage_reason(&path).ok().flatten().as_deref() == Some(&reason)
-                                && Snapshot::capture(&path, bytes, &ready)
-                                    .is_ok_and(|after| &after == before)
-                        });
-                    let Some(snapshot) = snapshot else {
-                        if ready() {
-                            report.errors += 1;
-                        }
-                        continue;
-                    };
-                    report.damaged.insert(path.clone(), reason);
-                    report.groups.push(Group {
-                        kind: DAMAGED_IMAGE,
-                        recommended: 0,
-                        items: vec![Item {
-                            path,
-                            bytes,
-                            dimensions: None,
-                            snapshot: Some(snapshot),
-                            modified: metadata.modified().ok(),
-                        }],
-                    });
-                    control.found.fetch_add(1, Ordering::Relaxed);
-                }
+            batch.push((path, metadata));
+            if batch.len() == 64 {
+                flush(&mut batch, &mut report);
             }
         }
     }
+    flush(&mut batch, &mut report);
     report.cancelled = !ready();
     report
         .groups
         .sort_unstable_by(|a, b| a.items[0].path.cmp(&b.items[0].path));
     report
+}
+
+fn check_image(
+    path: PathBuf,
+    metadata: Metadata,
+    control: &ScanControl,
+) -> Result<Option<(Item, String)>, ()> {
+    let Some(reason) = damage_reason(&path).map_err(|_| ())? else {
+        return Ok(None);
+    };
+    let ready = || control.ready();
+    let bytes = metadata.len();
+    let snapshot = Snapshot::capture(&path, bytes, &ready)
+        .ok()
+        .filter(|before| {
+            ready()
+                && damage_reason(&path).ok().flatten().as_deref() == Some(&reason)
+                && Snapshot::capture(&path, bytes, &ready).is_ok_and(|after| &after == before)
+        });
+    let Some(snapshot) = snapshot else {
+        return if ready() { Err(()) } else { Ok(None) };
+    };
+    control.found.fetch_add(1, Ordering::Relaxed);
+    Ok(Some((
+        Item {
+            path,
+            bytes,
+            dimensions: None,
+            snapshot: Some(snapshot),
+            modified: metadata.modified().ok(),
+        },
+        reason,
+    )))
 }
 
 #[cfg(test)]
@@ -110,7 +150,8 @@ mod tests {
         let bmp = dir.path().join("oversized.bmp");
         image::RgbImage::new(12_001, 1).save(bmp).unwrap();
         let control = ScanControl::default();
-        let mut report = scan_damaged_images(&[dir.path().to_owned()], &control);
+        let mut report =
+            scan_damaged_images(&[dir.path().to_owned(), dir.path().to_owned()], &control);
         assert_eq!(control.found.load(Ordering::Relaxed), 1);
         assert_eq!(report.discovered, 4);
         assert_eq!(report.errors, 2);
