@@ -186,6 +186,77 @@ pub fn recycle_items(items: &[Item], cache_path: Option<&Path>) -> Removal {
     })
 }
 
+/// Keep a verified unselected copy of each protected group available for the batch.
+pub fn recycle_review_batch(
+    items: &[Item],
+    survivor_groups: &[Vec<Item>],
+    cache_path: Option<&Path>,
+) -> Removal {
+    let mut guards = std::collections::HashMap::new();
+    for group in survivor_groups {
+        if group.iter().any(|item| {
+            if guards.contains_key(&item.path) {
+                return true;
+            }
+            if let Ok(guard) = guard_survivor(item) {
+                guards.insert(item.path.clone(), guard);
+                return true;
+            }
+            false
+        }) {
+            continue;
+        }
+        return Removal {
+            failed: items
+                .iter()
+                .map(|item| (
+                    item.path.clone(),
+                    "A duplicate group has no verified copy outside this batch. Rescan before recycling.".into(),
+                ))
+                .collect(),
+            ..Removal::default()
+        };
+    }
+    let result = recycle_items(items, cache_path);
+    drop(guards);
+    result
+}
+
+fn guard_survivor(item: &Item) -> io::Result<(File, Vec<File>)> {
+    let expected = item
+        .snapshot
+        .as_ref()
+        .ok_or_else(|| io::Error::other("The remaining copy needs verification"))?;
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    let parents = {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        };
+
+        options
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        guard_parents(&item.path)?
+    };
+    #[cfg(not(windows))]
+    let parents = Vec::new();
+    if !fs::symlink_metadata(&item.path)?.file_type().is_file() {
+        return Err(io::Error::other(
+            "The remaining copy is no longer a regular file",
+        ));
+    }
+    let mut file = options.open(&item.path)?;
+    if &Snapshot::read(&item.path, item.bytes, &mut file, &|| true)? != expected {
+        return Err(io::Error::other(
+            "The remaining copy changed since the scan",
+        ));
+    }
+    Ok((file, parents))
+}
+
 fn recycle_with(
     items: &[Item],
     cache_path: Option<&Path>,
@@ -262,6 +333,27 @@ impl Report {
             .map(|(index, _)| index)
             .collect();
         (items, emptied)
+    }
+
+    /// Return the unselected copies of each affected group that will remain after this batch.
+    /// The confirmation handles groups the user explicitly chose to empty.
+    pub fn removal_survivors(&self, items: &[Item]) -> Vec<Vec<Item>> {
+        let paths: HashSet<_> = items.iter().map(|item| &item.path).collect();
+        self.groups
+            .iter()
+            .filter(|group| {
+                group.items.len() > 1 && group.items.iter().any(|item| paths.contains(&item.path))
+            })
+            .map(|group| {
+                group
+                    .items
+                    .iter()
+                    .filter(|item| !paths.contains(&item.path))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .filter(|survivors| !survivors.is_empty())
+            .collect()
     }
 
     /// Recycle exact copies while keeping recommendations from every overlapping group.
@@ -407,6 +499,40 @@ mod tests {
         assert_eq!(batch[0].path, report.groups[0].items[1].path);
         assert!(batch.iter().all(|item| item.path != visual_only.path));
         assert!(emptied.is_empty());
+    }
+
+    #[test]
+    fn recycling_stops_when_unselected_copies_are_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = fixtures(dir.path());
+        let group = &report.groups[0];
+        let selected = &group.items[..2];
+        let keeper = &group.items[2].path;
+        let survivors = report.removal_survivors(selected);
+        assert!(!survivors.is_empty());
+        assert!(survivors
+            .iter()
+            .all(|group| group.len() == 1 && group[0].path == *keeper));
+        fs::rename(keeper, dir.path().join("moved-keeper.bmp")).unwrap();
+
+        let result = recycle_review_batch(selected, &survivors, None);
+        assert!(result.moved.is_empty());
+        assert_eq!(result.failed.len(), selected.len());
+        assert!(selected.iter().all(|item| item.path.exists()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verified_survivor_is_locked_until_the_batch_releases_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = fixtures(dir.path());
+        let keeper = &report.groups[0].items[0];
+        let renamed = dir.path().join("renamed-keeper.bmp");
+        let guard = guard_survivor(keeper).unwrap();
+        assert!(fs::rename(&keeper.path, &renamed).is_err());
+        assert!(OpenOptions::new().write(true).open(&keeper.path).is_err());
+        drop(guard);
+        fs::rename(&keeper.path, &renamed).unwrap();
     }
 
     #[test]

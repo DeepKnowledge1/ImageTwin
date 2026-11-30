@@ -4,8 +4,8 @@ mod theme;
 
 use eframe::egui::{self, Color32, RichText};
 use imagetwin::{
-    open_image, recycle_items, scan_for_review, scan_without_people, Exclusions, Item, Removal,
-    Report, ScanControl,
+    open_image, recycle_review_batch, scan_for_review, scan_without_people, Exclusions, Item,
+    Removal, Report, ScanControl,
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -125,6 +125,7 @@ impl ScanMode {
 
 struct Confirmation {
     items: Vec<Item>,
+    survivors: Vec<Vec<Item>>,
     emptied_groups: Vec<String>,
     allow_empty_groups: bool,
     focus_cancel: bool,
@@ -207,18 +208,19 @@ impl App {
             }
             return;
         }
-        let visible = report
-            .groups
-            .iter()
-            .enumerate()
-            .filter_map(|(index, group)| {
-                (!duplicates || self.group_filter.includes(group.kind == "Exact")).then_some(index)
-            });
-        let next = match (self.group, forward) {
-            (Some(current), true) => visible.filter(|&index| index > current).next(),
-            (Some(current), false) => visible.filter(|&index| index < current).next_back(),
-            (None, true) => visible.into_iter().next(),
-            (None, false) => visible.into_iter().next_back(),
+        let count = report.groups.len();
+        let visible = |&index: &usize| {
+            !duplicates
+                || self
+                    .group_filter
+                    .includes(report.groups[index].kind == "Exact")
+        };
+        let next = if forward {
+            let start = self.group.map_or(0, |current| current + 1);
+            (start..count).find(visible)
+        } else {
+            let end = self.group.unwrap_or(count);
+            (0..end).rfind(visible)
         };
         if let Some(index) = next {
             let group = &report.groups[index];
@@ -1461,8 +1463,10 @@ impl App {
                     )
                 })
                 .collect();
+            let survivors = report.removal_survivors(&items);
             self.confirming = Some(Confirmation {
                 items,
+                survivors,
                 emptied_groups,
                 allow_empty_groups: false,
                 focus_cancel: true,
@@ -1556,12 +1560,16 @@ impl App {
             });
         });
         if proceed && confirmation.can_recycle() {
-            let items = self.confirming.take().unwrap().items;
+            let confirmation = self.confirming.take().unwrap();
             self.removal = None;
             let (tx, rx) = mpsc::channel();
             self.recycle = Some(rx);
             std::thread::spawn(move || {
-                let _ = tx.send(recycle_items(&items, cache_path().as_deref()));
+                let _ = tx.send(recycle_review_batch(
+                    &confirmation.items,
+                    &confirmation.survivors,
+                    cache_path().as_deref(),
+                ));
             });
         } else if cancel || modal.should_close() {
             self.confirming = None;

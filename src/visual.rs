@@ -83,7 +83,7 @@ fn signature_for_image(image: DynamicImage) -> Option<Signature> {
 
     let gradient = image.resize_exact(9, 8, FilterType::Triangle).to_luma8();
     let mut dhash = 0;
-    for row in gradient.as_raw().chunks_exact(9) {
+    for row in gradient.as_raw().as_chunks::<9>().0 {
         for pair in row.windows(2) {
             dhash = (dhash << 1) | u64::from(pair[0] > pair[1]);
         }

@@ -40,7 +40,7 @@ fn person_detected(shape: &[usize], scores: &[f32]) -> TractResult<bool> {
         )));
     }
     let mut detected = false;
-    for anchor in scores.chunks_exact(FIELDS) {
+    for anchor in scores.as_chunks::<FIELDS>().0 {
         let (objectness, person) = (anchor[4], anchor[5]);
         if !(-1e-6..=1.000001).contains(&objectness) || !(-1e-6..=1.000001).contains(&person) {
             return Err(TractError::msg(format!(
