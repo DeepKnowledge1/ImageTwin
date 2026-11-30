@@ -121,7 +121,7 @@ flowchart LR
 
 </div>
 
-ImageTwin batches hashing, uses up to four visual decoding workers and supports pausing and cancellation. An active decode may finish before a scan stops.
+ImageTwin batches hashing, uses up to four decoding workers for visual matching and damage scans and supports pausing and cancellation. An active decode may finish before a scan stops.
 
 <details>
 <summary><b>Explore the matching engine and cache</b></summary>
@@ -129,7 +129,7 @@ ImageTwin batches hashing, uses up to four visual decoding workers and supports 
 - **Exact matching** groups files by size. It hashes small files in full and samples the first and last 64 KiB of larger files with BLAKE3. Larger files with the same sampled digest receive a full BLAKE3 hash.
 - **Visual matching** corrects image orientation, then computes pHash and dHash signatures. A pHash index finds candidates, which ImageTwin checks against the group’s reference image using both hash distances, aspect ratio, and a downsampled RGB comparison. The keep recommendation favors higher pixel count, then larger file size. Visual matching uses the decoded image from GIFs and other multi-frame formats. ONNX embeddings are currently omitted from visual matching.
 - **Caching** stores visual signatures in SQLite under `%LOCALAPPDATA%\ImageTwin`. A cached signature is reused when the path and encoded content match. Inputs larger than 16 MiB bypass the signature cache. Exact scans read current file contents. To force fresh visual signatures, close ImageTwin and delete its cache.
-- **Scan controls** let you pause or cancel. A decode already in progress can finish before the scan stops. ImageTwin batches hashing and uses up to four visual decoding workers. Larger libraries require more memory for discovery and indexing, and common hashes can increase the number of candidate comparisons.
+- **Scan controls** let you pause or cancel. A decode already in progress can finish before the scan stops. ImageTwin batches hashing and uses up to four decoding workers for visual matching and damage scans. Larger libraries require more memory for discovery and indexing, and common hashes can increase the number of candidate comparisons.
 - **Recycling** checks file identity and contents before asking Windows to recycle a selected path. ImageTwin updates the results and cache after a successful move and reports failures by path.
 
 </details>
@@ -191,7 +191,7 @@ foreach ($n in 1000, 10000, 100000) {
 }
 ```
 
-The benchmark reports file count, elapsed time, throughput, errors, group count, cache hits, and peak process memory. To measure cancellation latency during discovery, append `--cancel` after the cache path. The benchmark requests cancellation once at least 100 files have been discovered.
+Use `scan_benchmark DIRECTORY damage` to measure damaged-image scanning on the same corpus. The benchmark reports file count, elapsed time, throughput, errors, group count, cache hits, and peak process memory. To measure cancellation latency during discovery, append `--cancel` after the cache path. The benchmark requests cancellation once at least 100 files have been discovered.
 
 Record the CPU, memory, filesystem, and storage device alongside your results. The generated 32 × 32 BMPs exercise discovery, hash filtering, and indexing. Use a representative photo library to measure real-world decoding costs and match accuracy.
 

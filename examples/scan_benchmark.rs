@@ -40,15 +40,19 @@ fn peak_memory_bytes() -> Option<u64> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let root = PathBuf::from(args.next().ok_or("expected corpus directory")?);
-    let mode = args.next().ok_or("expected exact or visual")?;
+    let mode = args.next().ok_or("expected exact, visual or damage")?;
     let cache = args.next().map(PathBuf::from);
     let cancel = match args.next() {
         None => false,
         Some(flag) if flag == "--cancel" => true,
         _ => return Err("expected --cancel after the cache path".into()),
     };
-    if (mode != "exact" && mode != "visual") || args.next().is_some() {
-        return Err("usage: scan_benchmark DIRECTORY exact|visual [CACHE_PATH [--cancel]]".into());
+    let damage = mode == "damage";
+    if (mode != "exact" && mode != "visual" && !damage)
+        || (damage && cache.is_some())
+        || args.next().is_some()
+    {
+        return Err("usage: scan_benchmark DIRECTORY exact|visual [CACHE_PATH [--cancel]], or DIRECTORY damage".into());
     }
 
     let control = ScanControl::default();
@@ -70,7 +74,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 None
             })
         });
-        let report = scan_with_control(&[root], mode == "visual", 4, cache.as_deref(), &control);
+        let report = if damage {
+            imagetwin::scan_damaged_images(&[root], &control)
+        } else {
+            scan_with_control(&[root], mode == "visual", 4, cache.as_deref(), &control)
+        };
         let finished = Instant::now();
         done.store(true, Ordering::Release);
         let observation = cancellation.and_then(|worker| worker.join().unwrap());
