@@ -26,11 +26,60 @@ permissions:
   contents: read
 
 jobs:
+  reuse-pr-validation:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      reuse: ${{ steps.evidence.outputs.reuse }}
+    steps:
+      - name: Find successful Windows validation for this tree
+        id: evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tree=$(gh api "repos/$GH_REPO/git/commits/$GITHUB_SHA" --jq .tree.sha)
+          pr=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA/pulls" \
+            --jq ".[] | select(.merged_at != null and .base.ref == \"main\" and .merge_commit_sha == \"$GITHUB_SHA\") | .number" | head -n 1)
+          if [[ -z "$pr" ]]; then
+            echo "No matching merged PR. Run Windows validation."
+            exit 0
+          fi
+          head=$(gh api "repos/$GH_REPO/pulls/$pr" --jq .head.sha)
+          runs=$(gh api --method GET "repos/$GH_REPO/actions/workflows/windows.yml/runs" \
+            -f event=pull_request -f head_sha="$head" -f status=success -F per_page=30 \
+            --jq ".workflow_runs[] | select(.conclusion == \"success\") | .id")
+          while IFS= read -r run; do
+            [[ -n "$run" ]] || continue
+            marker=$(gh api --method GET "repos/$GH_REPO/actions/runs/$run/artifacts" \
+              -f name="windows-tested-tree-$tree" \
+              --jq ".artifacts[] | select(.expired == false and .name == \"windows-tested-tree-$tree\") | .id")
+            if [[ -n "$marker" ]]; then
+              echo "reuse=true" >> "$GITHUB_OUTPUT"
+              echo "Reusing Windows validation from PR #$pr (run $run)."
+              exit 0
+            fi
+          done <<< "$runs"
+          echo "No successful PR evidence for this tree. Run Windows validation."
+
   build:
+    needs: reuse-pr-validation
+    if: always() && !cancelled() && needs.reuse-pr-validation.outputs.reuse != 'true'
     runs-on: windows-latest
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+      - name: Record the checked-out tree
+        if: github.event_name == 'pull_request'
+        id: checkout-tree
+        shell: bash
+        run: git rev-parse 'HEAD^{tree}' | sed 's/^/sha=/' >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -202,6 +251,23 @@ jobs:
             dist/ImageTwin.cdx.json
             dist/SHA256SUMS.txt
           if-no-files-found: error
+
+      - name: Write Windows validation evidence
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          TESTED_TREE: ${{ steps.checkout-tree.outputs.sha }}
+        run: |
+          test -n "$TESTED_TREE"
+          printf '%s\n' "$TESTED_TREE" > windows-tested-tree.txt
+      - name: Save Windows validation evidence
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-tested-tree-${{ steps.checkout-tree.outputs.sha }}
+          path: windows-tested-tree.txt
+          if-no-files-found: error
+          retention-days: 30
 
   publish:
     if: inputs.publish && startsWith(github.ref, 'refs/tags/v')
