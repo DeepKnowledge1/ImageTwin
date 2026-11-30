@@ -22,7 +22,10 @@ use std::{
     fs::File,
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex, OnceLock,
+    },
 };
 use walkdir::WalkDir;
 
@@ -479,6 +482,9 @@ fn hash_groups<'a>(
     groups
 }
 
+type VisualMemo =
+    HashMap<(blake3::Hash, Option<image::ImageFormat>), Arc<OnceLock<Option<visual::Signature>>>>;
+
 fn group_visual(
     all: &[Item],
     threshold: u32,
@@ -494,6 +500,7 @@ fn group_visual(
     let mut index = visual::VisualIndex::default();
     let mut representatives: Vec<(visual::Signature, Vec<usize>)> = Vec::new();
     let mut quality = vec![0; all.len()];
+    let mut memo = Mutex::new(VisualMemo::new());
     for (batch_number, batch) in all.chunks(128).enumerate() {
         if !ready() {
             break;
@@ -502,7 +509,12 @@ fn group_visual(
         // existing streaming decoder and bypass the persistent cache.
         const MAX_CACHE_INPUT: u64 = 16 * 1024 * 1024;
         let cache_path_enabled = cache.is_some();
-        let cache_lookup = std::sync::Mutex::new(cache.as_mut());
+        let cache_lookup = Mutex::new(cache.as_mut());
+        // Keep memory bounded without retaining any encoded or decoded pixels.
+        let entries = memo.get_mut().unwrap();
+        if entries.len() >= 4096 {
+            entries.clear();
+        }
         let compute = |item: &Item| {
             let result = if !ready() {
                 (None, None, false)
@@ -522,7 +534,8 @@ fn group_visual(
                 })();
                 match encoded {
                     Ok(bytes) if bytes.len() as u64 <= MAX_CACHE_INPUT => {
-                        let stamp = format!("content-v2:{}", blake3::hash(&bytes));
+                        let digest = blake3::hash(&bytes);
+                        let stamp = format!("content-v2:{digest}");
                         let cached = cache_lookup
                             .lock()
                             .unwrap()
@@ -530,11 +543,20 @@ fn group_visual(
                             .and_then(|db| db.get(&item.path, &stamp));
                         match cached {
                             Some(signature) => (Some(signature), None, true),
-                            None => (
-                                visual::signature_from_bytes(&item.path, &bytes),
-                                Some(stamp),
-                                false,
-                            ),
+                            None => {
+                                // Decoder fallback depends on the path's format hint.
+                                let key = (digest, image::ImageFormat::from_path(&item.path).ok());
+                                let signature = {
+                                    let mut entries = memo.lock().unwrap();
+                                    Arc::clone(entries.entry(key).or_default())
+                                };
+                                let signature = signature
+                                    .get_or_init(|| {
+                                        visual::signature_from_bytes(&item.path, &bytes)
+                                    })
+                                    .clone();
+                                (signature, Some(stamp), false)
+                            }
                         }
                     }
                     Ok(_) => (visual::signature(&item.path), None, false),

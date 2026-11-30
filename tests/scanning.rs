@@ -67,6 +67,50 @@ fn visual_verification_rejects_color_collision_and_cache_invalidates_on_edit() {
 }
 
 #[test]
+fn repeated_bytes_preserve_exact_and_visual_review_groups() {
+    use imagetwin::{scan_for_review, Exclusions};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = [dir.path().to_owned()];
+    let cache = dir.path().join("catalog.sqlite");
+    let original = dir.path().join("a.png");
+    solid(&original, 16, [240, 0, 0]);
+    fs::copy(&original, dir.path().join("b.png")).unwrap();
+    solid(&dir.path().join("c.bmp"), 32, [240, 0, 0]);
+    let run = |cache: Option<&Path>| {
+        scan_for_review(
+            &root,
+            true,
+            4,
+            Exclusions {
+                enabled: false,
+                ..Exclusions::default()
+            },
+            cache,
+            &ScanControl::default(),
+        )
+    };
+    let uncached = run(None);
+    let cold = run(Some(&cache));
+    let warm = run(Some(&cache));
+    assert_eq!(cold.cache_hits, 0);
+    assert_eq!(warm.cache_hits, 3);
+    assert_eq!(cold.groups.len(), 2);
+    for report in [&cold, &warm] {
+        assert_eq!(report.errors, 0);
+        assert_eq!(
+            serde_json::to_value(&report.groups).unwrap(),
+            serde_json::to_value(&uncached.groups).unwrap()
+        );
+        assert!(report
+            .groups
+            .iter()
+            .flat_map(|group| &group.items)
+            .all(|item| item.snapshot.is_some()));
+    }
+}
+
+#[test]
 fn visual_cache_rejects_replacement_with_same_size_and_timestamps() {
     use std::fs::{FileTimes, OpenOptions};
 

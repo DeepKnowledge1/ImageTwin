@@ -1,5 +1,6 @@
 param(
     [Parameter(Mandatory)][string]$Beta,
+    [Parameter(Mandatory)][string]$BetaVersion,
     [Parameter(Mandatory)][string]$StableFixture,
     [Parameter(Mandatory)][string]$RollbackFixture,
     [Parameter(Mandatory)][string]$Logs
@@ -29,7 +30,7 @@ function Assert-InstalledVersion($expected) {
 
 try {
     if ((Invoke-Msi /i $Beta beta-install) -ne 0) { throw 'Beta install failed' }
-    Assert-InstalledVersion '0.9.0'
+    Assert-InstalledVersion $BetaVersion
     New-Item -ItemType Directory -Force (Split-Path $settings) | Out-Null
     '{"enabled":true,"threshold":193}' | Set-Content -Encoding ascii $settings
     $hash = (Get-FileHash $settings).Hash
@@ -39,7 +40,7 @@ try {
     if (!(Select-String -Path (Join-Path $Logs 'rollback.log') -SimpleMatch 'Intentional ImageTwin rollback test failure.' -Quiet)) {
         throw 'Upgrade failed before reaching the rollback fixture'
     }
-    Assert-InstalledVersion '0.9.0'
+    Assert-InstalledVersion $BetaVersion
     if ((Get-FileHash $app).Hash -ne $appHash -or (Get-FileHash $settings).Hash -ne $hash) {
         throw 'Rollback changed the prior executable or settings'
     }

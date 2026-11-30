@@ -1,10 +1,16 @@
-# ImageTwin v0.9.0-beta.1
+# ImageTwin v0.9.1-beta.1
 
 Windows x64 candidate for review. Customer distribution is pending release approval.
 
 - Review exact and visual image groups, inspect Windows image shortcuts, and select files to send to the Recycle Bin.
 - Visual cache entries use the content of the encoded image. Previously saved entries refresh as images are rescanned.
 - The offline people scan presents **No person detected** for review. Check these images yourself before taking action.
+
+## Changes in this beta
+
+- Cold visual scans reuse signatures for byte-identical copies. The review benchmark improved from 22.43 seconds to 0.79 seconds on 10,000 paths backed by 128 distinct photos. This Linux result applies to collections with many identical copies. Warm scan timings were similar.
+- The comparison list does less work on each redraw, and damaged-image checks decode files concurrently with a worker limit.
+- The MSI uses ProductVersion 0.9.1, which is higher than the previous beta's 0.9.0. Customer Windows GUI acceptance and signing remain pending.
 
 ## Install and use
 
