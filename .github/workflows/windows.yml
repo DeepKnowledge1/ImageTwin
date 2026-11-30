@@ -165,6 +165,7 @@ jobs:
           $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
           $version = ($metadata.packages | Where-Object { $_.name -eq 'imagetwin' }).version
           $productVersion = $version.Split('-')[0]
+          "IMAGETWIN_MSI_VERSION=$productVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           New-Item -ItemType Directory -Path dist
           Copy-Item target/release/imagetwin.exe dist/imagetwin.exe
           Copy-Item assets/YOLOX-LICENSE.txt dist/YOLOX-LICENSE.txt
@@ -228,7 +229,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ./wix-tools/wix.exe build installer/ImageTwin.wxs -arch x64 -d "Executable=dist/imagetwin.exe" -d "ProductVersion=1.0.0" -d "DetectorLicense=dist/YOLOX-LICENSE.txt" -d "TestRollback=1" -o installer-logs/rollback-fixture.msi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./scripts/windows-upgrade.ps1 -Beta dist/ImageTwin-x64.msi -StableFixture installer-logs/stable-version-fixture.msi -RollbackFixture installer-logs/rollback-fixture.msi -Logs installer-logs
+          ./scripts/windows-upgrade.ps1 -Beta dist/ImageTwin-x64.msi -BetaVersion $env:IMAGETWIN_MSI_VERSION -StableFixture installer-logs/stable-version-fixture.msi -RollbackFixture installer-logs/rollback-fixture.msi -Logs installer-logs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
