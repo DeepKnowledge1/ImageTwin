@@ -197,9 +197,10 @@ Click-Control $copy
 # Windows delivers the click before the app processes its clipboard output.
 $deadline = [DateTime]::UtcNow.AddSeconds(5)
 do {
-    $copiedPath = Get-Clipboard -Raw
+    Start-Sleep -Milliseconds 200
+    # Another process can briefly hold the clipboard open.
+    $copiedPath = Get-Clipboard -Raw -ErrorAction SilentlyContinue
     if ($copiedPath -in $expectedPaths) { break }
-    Start-Sleep -Milliseconds 100
 } while ([DateTime]::UtcNow -lt $deadline)
 if ($copiedPath -notin $expectedPaths) {
     Save-Window (Join-Path $destination 'ImageTwin-copy-path-failure.png')
