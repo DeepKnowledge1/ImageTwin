@@ -10,7 +10,9 @@ Enable **Exclude icons and thumbnails** to skip ICO files, known thumbnail-cache
 
 ### Select and review results
 
-Use **Select all** to check every verified file in the current scan, including duplicate groups hidden by the filter. With **Exact** or **Visual** active, **Select visible results** replaces the selection with verified files matching that filter. Uncheck the files you want to keep, or use **Clear selection** to start over. Choose **Move to Recycle Bin** to review and confirm the remaining selection.
+Use **Select all** to check every verified file in the current scan, including duplicate groups hidden by the filter. **Select visible results** replaces the selection with verified files in the groups shown by the active match filter and search. A group appears when any copy’s name or folder matches the search. Uncheck the files you want to keep, or use **Clear selection** to start over. Choose **Move to Recycle Bin** to review and confirm the remaining selection.
+
+Sort duplicate groups by estimated recoverable space or copy count to review larger groups first. Use **Reveal slider** to inspect two previews on the same canvas. Drag the divider or move the slider to reveal more of the recommended copy from the left.
 
 Use **Up** and **Down** to move through results. In duplicate groups, use **Left** and **Right** to browse individual copies. Arrow keys leave the checked files as they are.
 
