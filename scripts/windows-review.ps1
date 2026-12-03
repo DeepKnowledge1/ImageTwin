@@ -188,9 +188,22 @@ if (![ImageTwinSmoke]::SetWindowPos($window, [IntPtr]::Zero, 8, 8, $fitWidth, $f
 Start-Sleep -Milliseconds 450
 $copy = Find-AppButton 'Copy full path'
 if ($copy.Current.IsOffscreen) { throw 'The copy-path action is offscreen after resizing.' }
+$expectedPaths = @(
+    (Join-Path $fixture 'photo.png')
+    (Join-Path $fixture 'photo-copy.png')
+)
+Set-Clipboard -Value ([Guid]::NewGuid().ToString())
 Click-Control $copy
-if ((Get-Clipboard -Raw) -notlike "*ImageTwin-review-fixture*") {
-    throw 'Copy full path did not copy the image path.'
+# Windows delivers the click before the app processes its clipboard output.
+$deadline = [DateTime]::UtcNow.AddSeconds(5)
+do {
+    $copiedPath = Get-Clipboard -Raw
+    if ($copiedPath -in $expectedPaths) { break }
+    Start-Sleep -Milliseconds 100
+} while ([DateTime]::UtcNow -lt $deadline)
+if ($copiedPath -notin $expectedPaths) {
+    Save-Window (Join-Path $destination 'ImageTwin-copy-path-failure.png')
+    throw 'Copy full path did not copy either exact fixture path after resizing.'
 }
 [ImageTwinSmoke]::SetWindowPos($window, [IntPtr]::Zero, 8, 8, $width, $height, 0x0040) | Out-Null
 Write-Host 'Native folder selection, scan, comparison, resizing and path copy verified.'

@@ -1398,6 +1398,13 @@ impl App {
                         })
                         .strong(),
                     );
+                    let path = display_path(&item.path);
+                    column
+                        .add(egui::Label::new(&path).truncate())
+                        .on_hover_text(&path);
+                    if column.button("Copy full path").clicked() {
+                        column.ctx().copy_text(path);
+                    }
                     if !self.slider_comparison {
                         let width = column.available_width();
                         draw_thumbnail(
@@ -1416,13 +1423,6 @@ impl App {
                         column,
                         format!("{dimensions}  /  {}", size_label(item.bytes)),
                     );
-                    let path = display_path(&item.path);
-                    column
-                        .add(egui::Label::new(&path).truncate())
-                        .on_hover_text(&path);
-                    if column.button("Copy full path").clicked() {
-                        column.ctx().copy_text(path);
-                    }
                     if let Some((_, reason)) = self.removal.as_ref().and_then(|result| {
                         result.failed.iter().find(|(path, _)| path == &item.path)
                     }) {
