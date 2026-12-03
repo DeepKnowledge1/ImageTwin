@@ -4,8 +4,8 @@ mod theme;
 
 use eframe::egui::{self, Color32, RichText};
 use imagetwin::{
-    open_image, recycle_review_batch, scan_for_review, scan_without_people, Exclusions, Item,
-    Removal, Report, ScanControl,
+    open_image, recycle_review_batch, scan_for_review, scan_without_people, Exclusions, Group,
+    Item, Removal, Report, ScanControl,
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -88,17 +88,82 @@ impl GroupFilter {
             Self::Visual => !exact,
         }
     }
+}
 
-    fn selectable_paths(self, report: &Report) -> impl Iterator<Item = &PathBuf> {
-        report
-            .groups
-            .iter()
-            .filter(move |group| self.includes(group.kind == "Exact"))
-            .flat_map(|group| &group.items)
-            .filter(|item| item.snapshot.is_some())
-            .map(|item| &item.path)
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum GroupSort {
+    #[default]
+    ScanOrder,
+    RecoverableSpace,
+    CopyCount,
+}
+
+impl GroupSort {
+    fn label(self) -> &'static str {
+        match self {
+            Self::ScanOrder => "Scan order",
+            Self::RecoverableSpace => "Most recoverable space",
+            Self::CopyCount => "Most copies",
+        }
     }
 }
+
+fn recoverable_bytes(group: &Group) -> u64 {
+    group
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != group.recommended)
+        .map(|(_, item)| item.bytes)
+        .sum()
+}
+
+fn visible_groups(
+    report: &Report,
+    filter: GroupFilter,
+    search: &str,
+    sort: GroupSort,
+) -> Vec<usize> {
+    let search = search.trim().to_lowercase();
+    let mut groups: Vec<_> = report
+        .groups
+        .iter()
+        .enumerate()
+        .filter(|(_, group)| {
+            filter.includes(group.kind == "Exact")
+                && (search.is_empty()
+                    || group
+                        .items
+                        .iter()
+                        .any(|item| display_path(&item.path).to_lowercase().contains(&search)))
+        })
+        .map(|(index, _)| index)
+        .collect();
+    if sort != GroupSort::ScanOrder {
+        groups.sort_by_cached_key(|&index| {
+            let group = &report.groups[index];
+            let priority = match sort {
+                GroupSort::ScanOrder => 0,
+                GroupSort::RecoverableSpace => recoverable_bytes(group),
+                GroupSort::CopyCount => group.items.len() as u64,
+            };
+            (std::cmp::Reverse(priority), index)
+        });
+    }
+    groups
+}
+
+fn selectable_paths<'a>(
+    groups: impl IntoIterator<Item = &'a Group>,
+) -> impl Iterator<Item = &'a PathBuf> {
+    groups
+        .into_iter()
+        .flat_map(|group| &group.items)
+        .filter(|item| item.snapshot.is_some())
+        .map(|item| &item.path)
+}
+
+const GROUP_SEARCH_ID: &str = "duplicate-group-search";
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum ScanMode {
@@ -150,6 +215,11 @@ struct App {
     control: Arc<ScanControl>,
     group: Option<usize>,
     group_filter: GroupFilter,
+    group_search: String,
+    group_sort: GroupSort,
+    slider_comparison: bool,
+    comparison_split: Option<f32>,
+    comparison_slider_id: Option<egui::Id>,
     show_setup: bool,
     comparison: usize,
     reveal_result: Option<usize>,
@@ -172,7 +242,16 @@ impl App {
     }
 
     fn navigate_results(&mut self, ctx: &egui::Context) {
-        if self.locked() || self.show_setup {
+        if self.locked()
+            || self.show_setup
+            || ctx.memory(|memory| {
+                memory.has_focus(egui::Id::new(GROUP_SEARCH_ID))
+                    || (self.slider_comparison
+                        && self
+                            .comparison_slider_id
+                            .is_some_and(|id| memory.has_focus(id)))
+            })
+        {
             return;
         }
         let Some(report) = &self.report else { return };
@@ -208,20 +287,25 @@ impl App {
             }
             return;
         }
-        let count = report.groups.len();
-        let visible = |&index: &usize| {
-            !duplicates
-                || self
-                    .group_filter
-                    .includes(report.groups[index].kind == "Exact")
-        };
-        let next = if forward {
-            let start = self.group.map_or(0, |current| current + 1);
-            (start..count).find(visible)
+        let visible = if duplicates {
+            visible_groups(
+                report,
+                self.group_filter,
+                &self.group_search,
+                self.group_sort,
+            )
         } else {
-            let end = self.group.unwrap_or(count);
-            (0..end).rfind(visible)
+            (0..report.groups.len()).collect()
         };
+        let row = visible.iter().position(|&index| self.group == Some(index));
+        let next = if forward {
+            visible.get(row.map_or(0, |row| row + 1))
+        } else {
+            row.unwrap_or(visible.len())
+                .checked_sub(1)
+                .and_then(|row| visible.get(row))
+        }
+        .copied();
         if let Some(index) = next {
             let group = &report.groups[index];
             self.group = Some(index);
@@ -274,6 +358,7 @@ impl App {
         self.report = None;
         self.group = None;
         self.group_filter = GroupFilter::All;
+        self.group_search.clear();
         self.checked.clear();
         self.thumbnails.clear();
         self.texture_order.clear();
@@ -917,14 +1002,32 @@ impl App {
                 }
             }
         });
-        // Scan reports are sorted by kind. Recycle removes groups in place,
-        // so the exact and visual groups remain contiguous.
-        let exact_end = || report.groups.partition_point(|group| group.kind == "Exact");
-        let visible = match self.group_filter {
-            GroupFilter::All => 0..report.groups.len(),
-            GroupFilter::Exact => 0..exact_end(),
-            GroupFilter::Visual => exact_end()..report.groups.len(),
-        };
+        ui.add(
+            egui::TextEdit::singleline(&mut self.group_search)
+                .id(egui::Id::new(GROUP_SEARCH_ID))
+                .hint_text("Search file names or folders")
+                .desired_width(ui.available_width()),
+        );
+        egui::ComboBox::from_id_salt("duplicate group sort")
+            .selected_text(self.group_sort.label())
+            .show_ui(ui, |ui| {
+                for sort in [
+                    GroupSort::ScanOrder,
+                    GroupSort::RecoverableSpace,
+                    GroupSort::CopyCount,
+                ] {
+                    ui.selectable_value(&mut self.group_sort, sort, sort.label());
+                }
+            });
+        let visible = visible_groups(
+            report,
+            self.group_filter,
+            &self.group_search,
+            self.group_sort,
+        );
+        if self.group.is_some_and(|index| !visible.contains(&index)) {
+            self.group = None;
+        }
         if visible.is_empty() {
             caption(ui, "No groups match this filter.");
             return;
@@ -937,14 +1040,13 @@ impl App {
                 .strong(),
         );
         egui::ScrollArea::vertical().id_salt("groups").show_rows(ui, 65.0, visible.len(), |ui, rows| {
-            let row = self.reveal_result.take().and_then(|index| visible.contains(&index).then(|| index - visible.start));
+            let row = self.reveal_result.take().and_then(|index| visible.iter().position(|&candidate| candidate == index));
             reveal_row(ui, &rows, row, 65.0);
             for row in rows {
-                let index = visible.start + row;
+                let index = visible[row];
                 let group = &report.groups[index];
                 let representative = &group.items[group.recommended];
-                let savings = group.items.iter().map(|item| item.bytes).sum::<u64>()
-                    .saturating_sub(representative.bytes);
+                let savings = recoverable_bytes(group);
                 let exact = group.kind == "Exact";
                 let kind = if exact { "Exact duplicates" } else { "Visual matches" };
                 let name = representative.path.file_name().unwrap_or_default().to_string_lossy();
@@ -1233,33 +1335,68 @@ impl App {
         }
         ui.add_space(8.0);
         let preview_height = (ui.clip_rect().height() - 370.0).clamp(125.0, 330.0);
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.slider_comparison, false, "Side by side");
+            ui.selectable_value(&mut self.slider_comparison, true, "Reveal slider");
+        });
+        if self.slider_comparison {
+            let split = self.comparison_split.get_or_insert(0.5);
+            let slider = ui.add(
+                egui::Slider::new(split, 0.0..=1.0)
+                    .show_value(false)
+                    .text("Reveal recommended copy"),
+            );
+            self.comparison_slider_id = Some(slider.id);
+            let items = [
+                &group.items[group.recommended],
+                &group.items[self.comparison],
+            ];
+            let (rect, preview) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), preview_height),
+                egui::Sense::click_and_drag(),
+            );
+            let preview = preview.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+            if let Some(pointer) = preview
+                .interact_pointer_pos()
+                .filter(|_| rect.width() > 0.0)
+            {
+                *split = ((pointer.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+            }
+            let divider = rect.left() + rect.width() * *split;
+            for (side, item) in items.into_iter().enumerate() {
+                let mut clip = rect;
+                if side == 0 {
+                    clip.max.x = divider;
+                } else {
+                    clip.min.x = divider;
+                }
+                paint_thumbnail(
+                    &ui.painter().with_clip_rect(clip),
+                    rect,
+                    item,
+                    &self.thumbnails,
+                    &mut self.requests,
+                    ui.visuals(),
+                );
+            }
+            ui.painter()
+                .vline(divider, rect.y_range(), egui::Stroke::new(2.0_f32, ACCENT));
+        }
         ui.columns(2, |columns| {
-            for (column, id) in columns.iter_mut().zip([group.recommended, self.comparison]) {
+            for (side, (column, id)) in columns
+                .iter_mut()
+                .zip([group.recommended, self.comparison])
+                .enumerate()
+            {
                 panel(SURFACE, 10).show(column, |column| {
                     let item = &group.items[id];
                     column.label(
-                        RichText::new(if id == group.recommended {
+                        RichText::new(if side == 0 {
                             "Recommended keep"
                         } else {
                             "Comparison"
                         })
                         .strong(),
-                    );
-                    let width = column.available_width();
-                    draw_thumbnail(
-                        column,
-                        item,
-                        &self.thumbnails,
-                        &mut self.requests,
-                        egui::vec2(width, (width * 0.82).clamp(90.0, preview_height)),
-                    );
-                    let dimensions = item.dimensions.map_or_else(
-                        || "Dimensions unavailable".into(),
-                        |(w, h)| format!("{w} × {h} px"),
-                    );
-                    caption(
-                        column,
-                        format!("{dimensions}  /  {}", size_label(item.bytes)),
                     );
                     let path = display_path(&item.path);
                     column
@@ -1268,6 +1405,24 @@ impl App {
                     if column.button("Copy full path").clicked() {
                         column.ctx().copy_text(path);
                     }
+                    if !self.slider_comparison {
+                        let width = column.available_width();
+                        draw_thumbnail(
+                            column,
+                            item,
+                            &self.thumbnails,
+                            &mut self.requests,
+                            egui::vec2(width, (width * 0.82).clamp(90.0, preview_height)),
+                        );
+                    }
+                    let dimensions = item.dimensions.map_or_else(
+                        || "Dimensions unavailable".into(),
+                        |(w, h)| format!("{w} × {h} px"),
+                    );
+                    caption(
+                        column,
+                        format!("{dimensions}  /  {}", size_label(item.bytes)),
+                    );
                     if let Some((_, reason)) = self.removal.as_ref().and_then(|result| {
                         result.failed.iter().find(|(path, _)| path == &item.path)
                     }) {
@@ -1372,16 +1527,19 @@ impl App {
                     .clicked()
                 {
                     self.checked
-                        .extend(GroupFilter::All.selectable_paths(report).cloned());
+                        .extend(selectable_paths(&report.groups).cloned());
                 }
                 if self.scan_mode == ScanMode::Duplicates
-                    && self.group_filter != GroupFilter::All
+                    && (self.group_filter != GroupFilter::All || !self.group_search.trim().is_empty())
                     && ui
                         .add_enabled(!disabled, egui::Button::new("Select visible results"))
                         .on_hover_text("Replace the selection with verified files matching the current filter.")
                         .clicked()
                 {
-                    self.checked = self.group_filter.selectable_paths(report).cloned().collect();
+                    let visible = visible_groups(report, self.group_filter, &self.group_search, self.group_sort);
+                    self.checked = selectable_paths(visible.into_iter().map(|index| &report.groups[index]))
+                        .cloned()
+                        .collect();
                 }
                 if ui
                     .add_enabled(
@@ -1632,13 +1790,23 @@ fn draw_thumbnail(
     size: egui::Vec2,
 ) {
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    ui.painter()
-        .rect_filled(rect, 5.0, ui.visuals().faint_bg_color);
+    paint_thumbnail(ui.painter(), rect, item, thumbnails, requests, ui.visuals());
+}
+
+fn paint_thumbnail(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    item: &Item,
+    thumbnails: &HashMap<PathBuf, Option<egui::TextureHandle>>,
+    requests: &mut Vec<PathBuf>,
+    visuals: &egui::Visuals,
+) {
+    painter.rect_filled(rect, 5.0, visuals.faint_bg_color);
     match thumbnails.get(&item.path) {
         Some(Some(texture)) => {
             let image_size = texture.size_vec2();
             let scale = (rect.width() / image_size.x).min(rect.height() / image_size.y);
-            ui.painter().image(
+            painter.image(
                 texture.id(),
                 egui::Rect::from_center_size(rect.center(), image_size * scale),
                 egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
@@ -1646,13 +1814,13 @@ fn draw_thumbnail(
             );
         }
         None => requests.push(item.path.clone()),
-        Some(None) if size.x > 100.0 => {
-            ui.painter().text(
-                rect.center(),
+        Some(None) if rect.width() > 100.0 => {
+            painter.text(
+                painter.clip_rect().intersect(rect).center(),
                 egui::Align2::CENTER_CENTER,
                 "Preview unavailable",
                 egui::FontId::proportional(14.0),
-                ui.visuals().weak_text_color(),
+                visuals.weak_text_color(),
             );
         }
         Some(None) => {}
@@ -1911,20 +2079,36 @@ mod tests {
         assert_eq!(report.groups.len(), 2);
         report.groups[1].kind = "Visual candidate";
         report.groups[0].items[1].snapshot = None;
-        let mut checked: HashSet<_> = GroupFilter::All
-            .selectable_paths(&report)
-            .cloned()
-            .collect();
+        let checked: HashSet<_> = selectable_paths(&report.groups).cloned().collect();
         assert_eq!(checked.len(), 3);
-        checked = GroupFilter::Exact
-            .selectable_paths(&report)
-            .cloned()
-            .collect();
+
+        let matching = &report.groups[0].items[1].path;
+        let search = matching
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_uppercase();
+        let visible = visible_groups(&report, GroupFilter::Exact, &search, GroupSort::ScanOrder);
+        assert_eq!(visible, vec![0]);
+        let checked: HashSet<_> =
+            selectable_paths(visible.into_iter().map(|index| &report.groups[index]))
+                .cloned()
+                .collect();
         assert_eq!(
             checked,
             HashSet::from([report.groups[0].items[0].path.clone()])
         );
-        assert_eq!(GroupFilter::Visual.selectable_paths(&report).count(), 2);
+        assert!(
+            visible_groups(&report, GroupFilter::Visual, &search, GroupSort::ScanOrder).is_empty()
+        );
+
+        let larger = (0..2)
+            .max_by_key(|&index| recoverable_bytes(&report.groups[index]))
+            .unwrap();
+        assert_eq!(
+            visible_groups(&report, GroupFilter::All, "", GroupSort::RecoverableSpace),
+            vec![larger, 1 - larger],
+        );
     }
 
     #[test]
