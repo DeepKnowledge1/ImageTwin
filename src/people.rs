@@ -33,6 +33,43 @@ fn input(image: &DynamicImage) -> TractResult<Tensor> {
     Tensor::from_shape(&[1, 3, SIDE, SIDE], &data)
 }
 
+fn yolo26_input(image: &DynamicImage) -> TractResult<Tensor> {
+    let resized = image
+        .resize(SIDE as u32, SIDE as u32, FilterType::Triangle)
+        .to_rgb8();
+    let left = (SIDE - resized.width() as usize) / 2;
+    let top = (SIDE - resized.height() as usize) / 2;
+    let plane = SIDE * SIDE;
+    let mut data = vec![114.0_f32 / 255.0; 3 * plane];
+    for (x, y, pixel) in resized.enumerate_pixels() {
+        let index = (top + y as usize) * SIDE + left + x as usize;
+        for channel in 0..3 {
+            data[channel * plane + index] = f32::from(pixel[channel]) / 255.0;
+        }
+    }
+    Tensor::from_shape(&[1, 3, SIDE, SIDE], &data)
+}
+
+fn yolo26_person_detected(shape: &[usize], scores: &[f32]) -> TractResult<bool> {
+    if shape != [1, 300, 6] || scores.len() != 300 * 6 {
+        return Err(TractError::msg(format!(
+            "Expected YOLO26n end-to-end output [1, 300, 6], got {shape:?}"
+        )));
+    }
+    let mut detected = false;
+    for row in scores.as_chunks::<6>().0 {
+        let (confidence, class) = (row[4], row[5]);
+        if !(0.0..=1.0).contains(&confidence)
+            || !(0.0..80.0).contains(&class)
+            || class.fract() != 0.0
+        {
+            return Err(TractError::msg("Invalid YOLO26n confidence or COCO class"));
+        }
+        detected |= class == 0.0 && confidence >= PERSON_THRESHOLD;
+    }
+    Ok(detected)
+}
+
 fn person_detected(shape: &[usize], scores: &[f32]) -> TractResult<bool> {
     if shape != [1, ANCHORS, FIELDS] || scores.len() != ANCHORS * FIELDS {
         return Err(TractError::msg(format!(
@@ -57,22 +94,54 @@ pub fn scan_without_people(
     exclusions: Exclusions,
     control: &ScanControl,
 ) -> Result<Report, String> {
-    let model_data = MODEL.ok_or(
-        "This build has no person detector. Use the Windows installer built with the model.",
-    )?;
-    let model = tract_onnx::onnx()
-        .model_for_read(&mut Cursor::new(model_data))
+    let external_model = std::env::var_os("IMAGETWIN_YOLO26_MODEL").map(PathBuf::from);
+    scan_with_model(roots, exclusions, control, external_model.as_deref())
+}
+
+fn scan_with_model(
+    roots: &[PathBuf],
+    exclusions: Exclusions,
+    control: &ScanControl,
+    external_model: Option<&std::path::Path>,
+) -> Result<Report, String> {
+    let yolo26 = external_model.is_some();
+    let detector = if yolo26 { "YOLO26n" } else { "YOLOX-Tiny" };
+    let onnx = tract_onnx::onnx();
+    let model = if let Some(path) = external_model {
+        onnx.model_for_path(path)
+    } else {
+        let model_data = MODEL.ok_or(
+            "This build has no person detector. Use the Windows installer built with the model.",
+        )?;
+        onnx.model_for_read(&mut Cursor::new(model_data))
+    };
+    let model = model
         .and_then(|model| model.into_optimized())
         .and_then(|model| model.into_runnable())
-        .map_err(|error| format!("Could not load the person detector: {error}"))?;
+        .map_err(|error| format!("Could not load {detector}: {error:#}"))?;
 
-    Ok(scan(roots, exclusions, control, |image| {
-        let outputs = model.run(tvec!(input(image)?.into()))?;
+    let detect = |image: &DynamicImage| -> TractResult<bool> {
+        let tensor = if yolo26 {
+            yolo26_input(image)?
+        } else {
+            input(image)?
+        };
+        let outputs = model.run(tvec!(tensor.into()))?;
         let output = outputs
             .first()
             .ok_or_else(|| TractError::msg("Detector did not return scores"))?;
-        person_detected(output.shape(), output.as_slice::<f32>()?)
-    }))
+        let scores = output.as_slice::<f32>()?;
+        if yolo26 {
+            yolo26_person_detected(output.shape(), scores)
+        } else {
+            person_detected(output.shape(), scores)
+        }
+    };
+    if yolo26 {
+        let probe = DynamicImage::new_rgb8(SIDE as u32, SIDE as u32);
+        detect(&probe).map_err(|error| format!("YOLO26n model validation failed: {error:#}"))?;
+    }
+    Ok(scan(roots, exclusions, control, detect))
 }
 
 fn scan(
@@ -202,6 +271,20 @@ mod tests {
         assert!(person_detected(&shape, &scores).is_err());
     }
 
+    #[test]
+    fn yolo26_filters_coco_person_class_and_rejects_bad_outputs() {
+        let shape = [1, 300, 6];
+        let mut scores = vec![0.0; 300 * 6];
+        scores[4] = 0.9;
+        scores[5] = 1.0;
+        assert!(!yolo26_person_detected(&shape, &scores).unwrap());
+        scores[10] = PERSON_THRESHOLD;
+        assert!(yolo26_person_detected(&shape, &scores).unwrap());
+        scores[11] = f32::NAN;
+        assert!(yolo26_person_detected(&shape, &scores).is_err());
+        assert!(yolo26_person_detected(&[1, 84, 3549], &scores).is_err());
+    }
+
     #[cfg(imagetwin_people_model)]
     #[test]
     fn embedded_detector_runs_and_does_not_detect_a_person_in_a_blank_image() {
@@ -209,10 +292,11 @@ mod tests {
         image::RgbImage::from_pixel(200, 120, image::Rgb([100, 130, 160]))
             .save(folder.path().join("blank.jpg"))
             .unwrap();
-        let report = scan_without_people(
+        let report = scan_with_model(
             &[folder.path().into()],
             Exclusions::default(),
             &ScanControl::default(),
+            None,
         )
         .unwrap();
         assert_eq!(report.errors, 0);

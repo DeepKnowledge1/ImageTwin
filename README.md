@@ -52,3 +52,20 @@ Use **↑ / ↓** to browse results and **← / →** to browse copies. **Select
 **Formats** · JPEG, PNG, BMP, TIFF, WebP, GIF, ICO. See the [format and decoder limits](docs/guide.md#formats-and-scan-limits) for details.
 
 [Build instructions](docs/guide.md#build-from-source) · [Performance and benchmarks](docs/guide.md#performance-and-benchmarks) · [Windows acceptance](docs/windows-acceptance.md) · [Beta validation](docs/beta-validation.md)
+
+
+### YOLO26n comparison build
+
+This branch uses the embedded YOLOX-Tiny detector by default. To try YOLO26n, use a local **COCO YOLO26n detection model** exported to ONNX at 416 × 416, batch 1, FP32, with the end-to-end output. YOLO26 weights are supplied locally for evaluation and are not included in the application or MSI.
+
+With Ultralytics 8.4.226 and the official `yolo26n.pt` checkpoint:
+
+```powershell
+yolo export model=yolo26n.pt format=onnx imgsz=416 batch=1 dynamic=False half=False opset=17 simplify=False nms=False device=cpu
+$env:IMAGETWIN_YOLO26_MODEL = (Resolve-Path .\yolo26n.onnx).Path
+& "C:\path\to\branch\imagetwin.exe"
+```
+
+Choose **Find images without people** and verify that the scan heading shows **YOLO26n**. Remove the variable with `Remove-Item Env:IMAGETWIN_YOLO26_MODEL` and relaunch to use YOLOX-Tiny on the comparison build. For a comparison with the installed stable build, launch both EXEs separately and scan the same folder using the same exclusions. Record elapsed time, scanned and skipped counts, and whether labeled images containing people appear in **No person detected**. The build uses the same CPU backend and scan pipeline for both detectors. Keep a separate copy of the comparison EXE rather than replacing your installed app.
+
+See [Ultralytics ONNX export](https://docs.ultralytics.com/integrations/onnx/) and [model licensing](https://www.ultralytics.com/license) before redistributing any weights.
