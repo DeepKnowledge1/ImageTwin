@@ -649,7 +649,11 @@ impl App {
                     title(
                         ui,
                         if self.scan_mode == ScanMode::WithoutPeople {
-                            "Finding images without people"
+                            if std::env::var_os("IMAGETWIN_YOLO26_MODEL").is_some() {
+                                "Finding images without people · YOLO26n"
+                            } else {
+                                "Finding images without people · YOLOX-Tiny"
+                            }
                         } else if self.scan_mode == ScanMode::Damaged {
                             "Checking for damaged images"
                         } else if self.scan_mode.is_shortcuts() {
