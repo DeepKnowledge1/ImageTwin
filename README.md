@@ -6,7 +6,7 @@
 
 **Find duplicate photos. Compare them side by side. Keep the best copy.**
 
-Windows x64 · Direct3D 12 · Offline image analysis
+Windows x64 · Direct3D 12 · Offline image analysis 
 
 [Releases](https://github.com/DeepKnowledge1/ImageTwin/releases) · [User guide](docs/guide.md#using-imagetwin) · [Build from source](docs/guide.md#build-from-source) · [Report an issue](https://github.com/DeepKnowledge1/ImageTwin/issues)
 
